@@ -12,5 +12,3 @@ Text here posts under the maintainer's name, and reviewers pay for every body th
 - Bug reports: the opener, then Expected (the contract or a precedent), Actual, the smallest decisive repro, the mechanism, and one question-form ask.
 - Never write an em dash (U+2014), except in a separator slot a format prescribes (the kos action-commit separator). Never "comprehensive" in any form, "completely", "robust", "seamless", "cutting-edge", "best of breed", or other marketing language. No AI attribution. No "we" on the maintainer's behalf. At most one flourish per item.
 - Before posting, sweep out unicode ellipses and smart quotes, "would be happy to", stacked hedges, rule-of-three lists, "It's worth noting", and a closing sentence that restates its paragraph.
-
-Sources: the opener and the bug-report shape restate aae-orc `.claude/rules/lead-with-why.md`; the bans and the sweep restate the maintainer's writing rules. Where the wording differs, the source wins.
