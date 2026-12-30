@@ -26,6 +26,9 @@ type InstalledPack struct {
 	TarballSHA256 string `yaml:"tarball_sha256,omitempty"`
 	// Verified is true when the signature and attestation were checked at install.
 	Verified bool `yaml:"verified,omitempty"`
+	// TreeSHA256 is the tree hash v1 of each installed version of a library,
+	// by version; empty for other packs.
+	TreeSHA256 map[string]string `yaml:"tree_sha256,omitempty"`
 }
 
 // Registry tracks installed packs and project distributions.
