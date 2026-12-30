@@ -276,3 +276,18 @@ func TestValidateShape_NamesTheLibraryForm(t *testing.T) {
 		t.Errorf("err = %v, want it to name company.toml", err)
 	}
 }
+
+// A finished version is refused outright, even from the source that made it.
+func TestLibrary_RefusesARecordedVersionFromTheSameSource(t *testing.T) {
+	freezeSafeHome(t)
+	src := versionedLibrary(t, libVersion)
+	mustInstallLib(t, src, InstallOptions{Activate: true})
+
+	out, err := installLib(t, src, InstallOptions{Activate: true})
+	if !errors.Is(err, ErrVersionInstalled) {
+		t.Fatalf("err = %v, want ErrVersionInstalled", err)
+	}
+	if strings.Contains(out, "Installing ") {
+		t.Errorf("a refused install started copying:\n%s", out)
+	}
+}
