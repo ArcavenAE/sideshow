@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ArcavenAE/sideshow/internal/bindings"
+
 	"github.com/ArcavenAE/sideshow/internal/repopath"
 )
 
@@ -115,5 +117,22 @@ func TestMigrateRefusesBeforeAnyWrite(t *testing.T) {
 	s.opts.AllowOutside = []string{moved}
 	if _, err := MigrateUserScope(s.opts); err != nil {
 		t.Fatalf("migrate with the file allowed: %v", err)
+	}
+}
+
+// At project scope enable writes settings.json, so only adopt's own check
+// covers the suppression in settings.local.json.
+func TestAdoptProjectScopeRefusesLinkedLocalSettings(t *testing.T) {
+	opts, repo, _ := fixture(t, "project")
+	opts.Scope = bindings.ScopeProject
+	moved := linkOutside(t, repo, ".claude/settings.local.json", "{}\n")
+
+	_, err := Adopt(opts)
+	refusedOutside(t, err)
+	if got, _ := os.ReadFile(moved); string(got) != "{}\n" {
+		t.Errorf("file outside the project changed: %s", got)
+	}
+	if _, err := os.Lstat(opts.LedgerPath); !os.IsNotExist(err) {
+		t.Errorf("a ledger was written by a refused adopt (lstat: %v)", err)
 	}
 }
