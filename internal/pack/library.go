@@ -153,25 +153,39 @@ func installLibrary(name, source string, opts InstallOptions) error {
 			return fmt.Errorf("%w: %s differs from the source, so nothing was changed. "+
 				"The copy built to compare is at %s", ErrVersionInstalled, dest, partial)
 		}
+		// The tree hash leaves out file modes.
+		differs, err := execBitsDiffer(dest, partial)
+		if err != nil {
+			return fmt.Errorf("compare modes of %s: %w", dest, err)
+		}
+		if differs != "" {
+			return fmt.Errorf("%w: %s differs from the source in its executable bits, so nothing was changed. "+
+				"The copy built to compare is at %s", ErrVersionInstalled, differs, partial)
+		}
 		fmt.Printf("%s already holds this version with no recorded hash; finishing it.\n"+
 			"The copy built to compare is left at %s\n", dest, partial)
 	}
 	fmt.Printf("Tree hash: %s\n", hash)
 
-	unfinished := func(current string, err error) error {
+	unfinished := func(err error) error {
+		current := "there is no current link"
+		if target, linkErr := os.Readlink(filepath.Join(nameDir, "current")); linkErr == nil {
+			current = "current points at " + target
+		}
 		return fmt.Errorf("%s %s is at %s, but the install did not finish: %w\n%s. "+
 			"Run the same install again to finish it", name, version, dest, err, current)
 	}
-	if err := freezeTop(dest); err != nil {
-		return unfinished("current did not move", fmt.Errorf("freeze %s: %w", dest, err))
+	// A stored folder being finished may have been made writable below its top.
+	freeze := freezeTop
+	if finishing {
+		freeze = FreezeTree
 	}
-	activated, moved, err := recordLibrary(name, version, hash, opts)
+	if err := freeze(dest); err != nil {
+		return unfinished(fmt.Errorf("freeze %s: %w", dest, err))
+	}
+	activated, err := recordLibrary(name, version, hash, opts)
 	if err != nil {
-		current := "current did not move"
-		if moved {
-			current = "current moved to " + version
-		}
-		return unfinished(current, err)
+		return unfinished(err)
 	}
 
 	fmt.Printf("Installed %d files to %s\n", count, dest)
@@ -181,7 +195,37 @@ func installLibrary(name, source string, opts InstallOptions) error {
 	case !opts.Activate:
 		fmt.Printf("--no-activate ignored: %s is current for %s.\n", version, name)
 	}
-	return noteUnrecordedCurrent(name)
+	noteUnrecordedCurrent(name)
+	return nil
+}
+
+// execBitsDiffer names the first regular file under stored whose executable
+// bits differ from the same file under fresh, or "".
+func execBitsDiffer(stored, fresh string) (string, error) {
+	differs := ""
+	err := filepath.WalkDir(stored, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		rel, err := filepath.Rel(stored, path)
+		if err != nil {
+			return err
+		}
+		have, err := d.Info()
+		if err != nil {
+			return err
+		}
+		want, err := os.Lstat(filepath.Join(fresh, rel))
+		if err != nil {
+			return err
+		}
+		if have.Mode()&0o111 != want.Mode()&0o111 {
+			differs = path
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return differs, err
 }
 
 // recordedHash is the tree hash the registry holds for a version, or "".
@@ -199,21 +243,23 @@ func recordedHash(name, version string) (string, error) {
 }
 
 // noteUnrecordedCurrent says so when current names a version with no recorded
-// hash. None is recorded without the source to compare it with.
-func noteUnrecordedCurrent(name string) error {
+// hash. None is recorded without the source to compare it with. The install is
+// finished by now, so a read that fails is a warning.
+func noteUnrecordedCurrent(name string) {
 	current, err := os.Readlink(filepath.Join(PacksDir(), name, "current"))
 	if err != nil {
-		return fmt.Errorf("read current of %s: %w", name, err)
+		fmt.Fprintf(os.Stderr, "warning: read current of %s: %v\n", name, err)
+		return
 	}
 	recorded, err := recordedHash(name, current)
 	if err != nil {
-		return err
+		fmt.Fprintf(os.Stderr, "warning: read the recorded hash of %s: %v\n", name, err)
+		return
 	}
 	if recorded == "" {
 		fmt.Printf("note: current points at %s, which has no recorded tree hash. "+
 			"Install it again from its source to record one.\n", current)
 	}
-	return nil
 }
 
 func safeVersion(v string) bool {
@@ -508,7 +554,7 @@ func publishLibrary(partial, dest string) error {
 
 // recordLibrary activates the version if asked, or if it is the first install,
 // and records its tree hash beside those of the versions already there.
-func recordLibrary(name, version, hash string, opts InstallOptions) (activated, moved bool, err error) {
+func recordLibrary(name, version, hash string, opts InstallOptions) (activated bool, err error) {
 	currentLink := filepath.Join(PacksDir(), name, "current")
 	_, curErr := os.Lstat(currentLink)
 	// An earlier attempt may have moved current here before it failed.
@@ -516,9 +562,8 @@ func recordLibrary(name, version, hash string, opts InstallOptions) (activated, 
 	activated = opts.Activate || errors.Is(curErr, fs.ErrNotExist) || target == version
 	if activated && target != version {
 		if err := flipCurrent(currentLink, version); err != nil {
-			return false, false, fmt.Errorf("create current symlink: %w", err)
+			return false, fmt.Errorf("create current symlink: %w", err)
 		}
-		moved = true
 	}
 	err = UpdateRegistry(func(reg *Registry) error {
 		at := -1
@@ -549,5 +594,5 @@ func recordLibrary(name, version, hash string, opts InstallOptions) (activated, 
 		}
 		return nil
 	})
-	return activated, moved, err
+	return activated, err
 }

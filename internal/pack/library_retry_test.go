@@ -379,7 +379,7 @@ func TestLibrary_AnUnreadableCurrentIsAWarning(t *testing.T) {
 	real := os.Stderr
 	os.Stderr = w
 	t.Cleanup(func() { os.Stderr = real })
-	noteErr := noteUnrecordedCurrent(libName)
+	noteUnrecordedCurrent(libName)
 	os.Stderr = real
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
@@ -387,9 +387,6 @@ func TestLibrary_AnUnreadableCurrentIsAWarning(t *testing.T) {
 	out, err := io.ReadAll(r)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if noteErr != nil {
-		t.Errorf("err = %v, want none for a finished install", noteErr)
 	}
 	if !strings.Contains(string(out), "warning:") {
 		t.Errorf("no warning on stderr: %q", out)
