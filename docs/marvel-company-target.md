@@ -1,6 +1,6 @@
 # Installing marvel companies
 
-Status: design, for a ruling. Parts of it are on main: the version listings skip dot entries, writes to `registry.yaml` take the store-wide registry lock, a package computes tree hash v1 (nothing records or checks it yet), `sideshow use` moves `current` in one step, and `install --from` verifies a signed release. The main pieces still unbuilt: the `@` install forms and `--dev`, the per-name lock and install record, staging under a dot name with the no-replace rename, recording the tree hash at install and re-checking it in `doctor`, the `update` and `remove` verbs, and the refusal of a source that holds `origin.json` or sits inside the store.
+Status: design, for a ruling. Parts of it are on main: the version listings skip dot entries, writes to `registry.yaml` take the store-wide registry lock, an install of a company library records its tree hash v1 in `registry.yaml` (nothing re-checks it yet), `sideshow use` moves `current` in one step, and `install --from` verifies a signed release. The main pieces still unbuilt: the `@` install forms and `--dev`, the per-name lock and install record, the no-replace rename, re-checking the recorded tree hash in `doctor`, the `update` and `remove` verbs, and the refusal of a source that holds `origin.json` or sits inside the store.
 
 ## Why
 
@@ -20,7 +20,9 @@ The marvel-aware parts are listed under "Gated" below, as one operator call. Not
 
 ## Versions
 
-A library's versions are semantic versions. A release is `1.2.0`: the first number changes when a change can break a team that uses it, the second when roles are added, the third for fixes. An early build for testing is a prerelease, `1.3.0-alpha.1`, the form vsdd-factory already uses (`1.0.0-rc.23`). A prerelease is never picked unless asked for.
+A library's version is `<commit date>-<short sha>`, for example `2026-11-01-b41d0e2`, the form marvel's schema requires (marvel `docs/design/company-recipe-schema.md`). It names the version directory and equals the `version` key in `company.toml`. `install --from` keeps a version already in that file and otherwise stamps one from the HEAD commit.
+
+The `@` install forms, `--dev` names and `update` below were written for semantic versions. They are not built, and need a new ordering rule before they are.
 
 ## Install kinds
 
@@ -36,9 +38,9 @@ There are three, and each records what it came from.
 
 **Developer.** `--dev <checkout>` copies the checkout's `company/` folder into the store as its own version, named `<next version>-dev.<date and time>.<short commit id>`, for example `1.3.0-dev.20261118193000.90e8904`. It refuses a checkout with uncommitted changes. sideshow marks it as a developer install, update never picks it, and `sideshow use` moves back to a release. It copies; it does not link to the live checkout, since a link would let an edit change what running seats read, which the "never changed in place" rule below forbids.
 
-**`--from <dir>`** stays as today for a plain local tree, which is not marked verified. It is also what the installs above run through once their checks pass. Recording the tree hash at install is part of this design and not built yet. `--from` also takes a signed release folder or tarball today, and `install` verifies it before anything reaches the store.
+**`--from <dir>`** stays as today for a plain local tree, which is not marked verified. It is also what the installs above run through once their checks pass. A library install records the tree hash in `registry.yaml`; other installs record none. `--from` also takes a signed release folder or tarball today, and `install` verifies it before anything reaches the store.
 
-**What an install records:** the version, the full commit id the version was built from, and the source: the release download address and the tarball's checksum, or the local checkout path for a developer install. Before installing, sideshow refuses a source that holds a file named `origin.json` at any depth, and a source inside its own store.
+**What an install records:** the version, the full commit id the version was built from, and the source: the release download address and the tarball's checksum, or the local checkout path for a developer install. By this design, sideshow refuses before installing a source that holds a file named `origin.json` at any depth, and a source inside its own store. Neither refusal is built.
 
 ## Master, reference and working copies
 
@@ -46,7 +48,7 @@ marvel's design defines three tiers; sideshow handles the first two.
 
 - **Master:** the library's git repository, edited by its owner's review flow. It stays the source. sideshow never writes it.
 - **Reference copy:** one installed version, the unpacked release tarball or the copied developer folder, in sideshow's store. Immutable. **Only sideshow writes its store.**
-- **Working copy:** what a session runs from. marvel derives it at launch, with a digest back to the reference copy. sideshow never installs from one: `install` refuses a source that contains a file named `origin.json` at any depth, and a source inside its own store. It reads no marvel config to do so, which keeps it inside the current phase.
+- **Working copy:** what a session runs from. marvel derives it at launch, with a digest back to the reference copy. sideshow never installs from one: by this design `install` refuses a source that contains a file named `origin.json` at any depth, and a source inside its own store (neither refusal is built). It would read no marvel config to do so, which keeps it inside the current phase.
 
 ### How "only sideshow writes its store" is enforced
 

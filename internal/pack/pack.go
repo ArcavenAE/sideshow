@@ -26,6 +26,9 @@ type InstalledPack struct {
 	TarballSHA256 string `yaml:"tarball_sha256,omitempty"`
 	// Verified is true when the signature and attestation were checked at install.
 	Verified bool `yaml:"verified,omitempty"`
+	// TreeSHA256 is the tree hash v1 of each installed version of a library,
+	// by version; empty for other packs.
+	TreeSHA256 map[string]string `yaml:"tree_sha256,omitempty"`
 }
 
 // Registry tracks installed packs and project distributions.
@@ -168,12 +171,13 @@ func (r *Registry) Save() error {
 }
 
 // ValidateShape returns nil if sourcePath looks like a recognized pack
-// shape sideshow knows how to install. Two shapes are accepted today:
+// shape sideshow knows how to install. Three shapes are accepted today:
 //
 //  1. bmad installer output — marked by _config/manifest.yaml
 //     (the layout npx bmad-method install produces, with or without
 //     the _bmad/ prefix)
 //  2. sideshow-native pack — marked by pack.yaml at the root
+//  3. library: marked by company.toml at the root (see library.go)
 //
 // Common rejection: an upstream npm source tarball (BMAD-METHOD/
 // repo, with src/ + tools/ + package.json but no _config/manifest.yaml)
@@ -185,7 +189,7 @@ func ValidateShape(sourcePath string) error {
 		hasFile(sourcePath, "_bmad", "_config", "manifest.yaml") {
 		return nil
 	}
-	if hasFile(sourcePath, "pack.yaml") {
+	if hasFile(sourcePath, "pack.yaml") || hasFile(sourcePath, libraryFile) {
 		return nil
 	}
 
@@ -206,8 +210,8 @@ func ValidateShape(sourcePath string) error {
 
 	return fmt.Errorf(
 		"source path %q does not look like a sideshow-installable pack: "+
-			"expected either an installer-output layout (_config/manifest.yaml) "+
-			"or a sideshow-native pack (pack.yaml at the root)",
+			"expected an installer-output layout (_config/manifest.yaml), "+
+			"a sideshow-native pack (pack.yaml at the root) or a library (company.toml at the root)",
 		sourcePath,
 	)
 }
@@ -589,6 +593,12 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 		return fmt.Errorf("source path is not a directory: %s", sourcePath)
 	}
 
+	// A library has its own install: a stamped version, a recorded tree hash
+	// and no write over an installed version.
+	if hasFile(sourcePath, libraryFile) {
+		return installLibrary(name, sourcePath, opts)
+	}
+
 	// Validate pack shape before copying. Sideshow accepts two shapes:
 	//   - installer output (bmad-style, marked by _config/manifest.yaml)
 	//   - sideshow-native pack (marked by pack.yaml)
@@ -758,9 +768,13 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 	if err := UpdateRegistry(func(reg *Registry) error {
 		// Remove existing entry for this pack
 		var filtered []InstalledPack
+		// Hashes recorded for library versions outlive this entry.
+		var hashes map[string]string
 		for _, p := range reg.Packs {
 			if p.Name != name {
 				filtered = append(filtered, p)
+			} else {
+				hashes = p.TreeSHA256
 			}
 		}
 		filtered = append(filtered, InstalledPack{
@@ -771,6 +785,7 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 
 			TarballSHA256: opts.TarballSHA256,
 			Verified:      opts.Verified,
+			TreeSHA256:    hashes,
 		})
 		reg.Packs = filtered
 		return nil
