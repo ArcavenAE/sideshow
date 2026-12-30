@@ -946,6 +946,15 @@ func distributeFile(repoRoot string, file FileArtifact, opts Options) Action {
 	}
 
 	targetPath := filepath.Join(repoRoot, cleaned)
+	// A link that points at nothing reads as a missing file, and writing it
+	// would create the file at the link's end, which may be outside the repo.
+	if info, err := os.Lstat(targetPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if _, err := os.Stat(targetPath); os.IsNotExist(err) {
+			action.Status = "error"
+			action.Detail = "target is a symlink that points at nothing; nothing written"
+			return action
+		}
+	}
 	existing, readErr := os.ReadFile(targetPath)
 	switch {
 	case readErr != nil && !os.IsNotExist(readErr):
@@ -1046,9 +1055,10 @@ func distributeFile(repoRoot string, file FileArtifact, opts Options) Action {
 		action.Detail = fmt.Sprintf("write: %v", err)
 		return action
 	}
-	// WriteFile keeps the mode of a file it replaces.
+	// WriteFile keeps the permission bits of a file it replaces and drops
+	// setuid, setgid and sticky; the correction must not put those back.
 	if modeWrong {
-		if err := os.Chmod(targetPath, newMode); err != nil {
+		if err := os.Chmod(targetPath, newMode.Perm()); err != nil {
 			action.Status = "error"
 			action.Detail = fmt.Sprintf("correct mode: %v", err)
 			return action
