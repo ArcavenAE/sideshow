@@ -4,6 +4,7 @@ package repopath
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -170,4 +171,23 @@ func TestResolve_RootThroughALink(t *testing.T) {
 	link(t, root, alias)
 	wantPath(t, alias, filepath.Join(alias, "f"), nil, filepath.Join(root, "f"))
 	wantPath(t, alias, filepath.Join(alias, "new", "f"), nil, filepath.Join(root, "new", "f"))
+}
+
+// The path after "To allow:" can be pasted into a POSIX shell.
+func TestResolve_PrintedPathPastesIntoAShell(t *testing.T) {
+	for _, name := range []string{"with space", "it's", "a$b;c"} {
+		root, outside := dirs(t)
+		target := filepath.Join(outside, name, "f")
+		mkfile(t, target)
+		link(t, target, filepath.Join(root, "f"))
+		_, err := Resolve(root, filepath.Join(root, "f"), nil)
+		if err == nil {
+			t.Fatalf("%q: accepted", name)
+		}
+		_, printed, _ := strings.Cut(err.Error(), "--allow-outside ")
+		got, serr := exec.Command("/bin/sh", "-c", "printf %s "+printed).Output()
+		if serr != nil || string(got) != target {
+			t.Errorf("%q: the shell reads %q (%v), want %q", printed, got, serr, target)
+		}
+	}
 }

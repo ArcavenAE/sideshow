@@ -192,3 +192,59 @@ func TestCLI_DryRunProjectWritesNothing(t *testing.T) {
 		t.Errorf("the dry run does not say what it would create:\n%s", out)
 	}
 }
+
+// A forgotten path must not swallow the next flag and turn a preview into a
+// real run.
+func TestCLI_AllowOutsideRefusesAFlagAsItsPath(t *testing.T) {
+	o := newOrchRig(t, "named")
+	o.mkdir("orch/named")
+	t.Chdir(o.mkdir("orch/ok"))
+	for name, run := range map[string]func() error{
+		"init":   func() error { _, err := o.run(o.orch, "--allow-outside", "--dry-run"); return err },
+		"init =": func() error { _, err := o.run(o.orch, "--allow-outside=-x", "--dry-run"); return err },
+		"project init": func() error {
+			_, err := captureStdout(t, func() error {
+				return runProjectInitForPack([]string{rcptPack, "--allow-outside", "--dry-run"})
+			})
+			return err
+		},
+		"project init =": func() error {
+			_, err := captureStdout(t, func() error {
+				return runProjectInitForPack([]string{rcptPack, "--allow-outside=-x"})
+			})
+			return err
+		},
+	} {
+		if err := run(); err == nil || !strings.Contains(err.Error(), "./-name") {
+			t.Errorf("%s: %v, want the value refused", name, err)
+		}
+	}
+	for _, rel := range []string{".sideshow", filepath.Join("named", rcptFile), filepath.Join("ok", rcptFile)} {
+		if _, err := os.Lstat(filepath.Join(o.orch, rel)); !os.IsNotExist(err) {
+			t.Errorf("%s was written: %v", rel, err)
+		}
+	}
+}
+
+func TestCLI_InitTakesTheEqualsForm(t *testing.T) {
+	o := newOrchRig(t, "../elsewhere")
+	outside := o.mkdir("elsewhere")
+	if out, err := o.run(o.orch, "--allow-outside="+outside); err != nil {
+		t.Fatalf("--allow-outside=: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(outside, rcptFile)); err != nil {
+		t.Errorf("not written: %v", err)
+	}
+	if _, err := o.run(o.orch, "--allow-outside="); err == nil {
+		t.Error("an empty value was accepted")
+	}
+}
+
+func TestCLI_RepoFolderPathIsQuoted(t *testing.T) {
+	o := newOrchRig(t, "../else where")
+	outside := o.mkdir("else where")
+	out, err := o.run(o.orch)
+	if err == nil || !strings.Contains(out, "--allow-outside '"+outside+"'") {
+		t.Errorf("err %v, output lacks the quoted path:\n%s", err, out)
+	}
+}
