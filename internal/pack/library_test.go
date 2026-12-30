@@ -490,3 +490,100 @@ func TestLibrary_NoActivateRecordsItsHashAndKeepsTheEarlierOnes(t *testing.T) {
 		t.Errorf("tree hashes = %v after an activating install, want all three versions", got)
 	}
 }
+
+func TestLibrary_RefusesAChangedOrDeletedTrackedFile(t *testing.T) {
+	cases := map[string]func(t *testing.T, lib string){
+		"changed": func(t *testing.T, lib string) {
+			writeLibFile(t, filepath.Join(lib, "roles", "builder.md"), "edited\n")
+		},
+		"deleted": func(t *testing.T, lib string) {
+			// Renamed out of the library, so git reports the file deleted.
+			if err := os.Rename(filepath.Join(lib, "roles", "builder.md"), filepath.Join(t.TempDir(), "builder.md")); err != nil {
+				t.Fatal(err)
+			}
+			writeLibFile(t, filepath.Join(lib, "roles", "keep.md"), "keeps the folder\n")
+		},
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			freezeSafeHome(t)
+			_, lib := gitLibrary(t, libToml)
+			change(t, lib)
+			refused(t, lib, InstallOptions{Activate: true}, "uncommitted or ignored", "roles/")
+		})
+	}
+}
+
+func TestLibrary_IgnoresChangesOutsideTheLibraryFolder(t *testing.T) {
+	freezeSafeHome(t)
+	repo, lib := gitLibrary(t, libToml)
+	writeLibFile(t, filepath.Join(repo, "notes.md"), "not part of the library\n")
+	mustInstallLib(t, lib, InstallOptions{Activate: true})
+}
+
+// The shape of a real definitions library: a comment, [source] as a table and
+// entries that each carry their own version.
+func TestLibrary_StampsAboveTablesAndIgnoresEntryVersions(t *testing.T) {
+	const toml = `# Written by hand. The build stamps the version.
+name = "testlib"
+kind = "definitions"
+schema = 1
+definition_schema = 1
+
+[source]
+url = "https://example.invalid/testlib.git"
+contents_tree = "0000000000000000000000000000000000000000"
+
+[[definitions]]
+id = "role/builder"
+version = "1.0.0"
+
+[[definitions]]
+id = "role/reviewer"
+version = "2.0.0"
+`
+	freezeSafeHome(t)
+	repo, lib := gitLibrary(t, toml)
+	mustInstallLib(t, lib, InstallOptions{Activate: true})
+
+	version := stampedVersion(t, repo)
+	got := readFileString(t, filepath.Join(versionDir(version), "company.toml"))
+	line := `version = "` + version + `"` + "\n"
+	if strings.Replace(got, line, "", 1) != toml {
+		t.Fatalf("stamped company.toml differs by more than the version line:\n%s", got)
+	}
+	if i, j := strings.Index(got, line), strings.Index(got, "[source]"); i > j {
+		t.Errorf("version line at %d is inside a table that starts at %d", i, j)
+	}
+}
+
+func TestLibrary_CompanyTomlWinsOverPackYaml(t *testing.T) {
+	freezeSafeHome(t)
+	lib := plainLibrary(t, libTomlWithVersion)
+	writeLibFile(t, filepath.Join(lib, "pack.yaml"), "name: testlib\nversion: 9.9.9\n")
+	mustInstallLib(t, lib, InstallOptions{Activate: true})
+	if got := registryEntry(t); got.Version != libVersion || got.TreeSHA256[libVersion] == "" {
+		t.Errorf("registry entry = %+v, want a library install at %s", got, libVersion)
+	}
+}
+
+func TestLibrary_RefusesAPackYamlThatNamesAnotherPack(t *testing.T) {
+	freezeSafeHome(t)
+	lib := plainLibrary(t, libTomlWithVersion)
+	writeLibFile(t, filepath.Join(lib, "pack.yaml"), "name: otherpack\n")
+	refused(t, lib, InstallOptions{Activate: true}, "pack name mismatch", "otherpack")
+}
+
+// In a git worktree .git is a file, not a folder.
+func TestLibrary_LeavesAWorktreeGitFileOutOfTheStore(t *testing.T) {
+	freezeSafeHome(t)
+	main := plainLibrary(t, libToml)
+	commitAll(t, main)
+	lib := filepath.Join(t.TempDir(), "wt")
+	fixtureGit(t, main, "worktree", "add", "-q", "--detach", lib)
+	mustInstallLib(t, lib, InstallOptions{Activate: true})
+
+	if _, err := os.Lstat(filepath.Join(versionDir(stampedVersion(t, lib)), ".git")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("installed version holds .git (lstat: %v)", err)
+	}
+}
