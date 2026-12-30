@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ArcavenAE/sideshow/internal/atomicfile"
+	"github.com/ArcavenAE/sideshow/internal/repopath"
 )
 
 // seedsIdentity names the packs whose runtime reads core.user_name and
@@ -69,6 +70,9 @@ func seedIdentity(repoDir, customDir, flagName string, dryRun bool, allowed ...s
 	if len(added) == 0 {
 		fmt.Printf("  identity: %s already has %s\n", rel, strings.Join(keyNames(want), " and "))
 		return nil
+	}
+	if _, err := repopath.Resolve(repoDir, layer, allowed); err != nil {
+		return err
 	}
 	if dryRun {
 		fmt.Printf("  would seed %s in %s\n", strings.Join(added, " and "), rel)

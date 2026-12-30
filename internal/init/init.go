@@ -1,6 +1,7 @@
 package init
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/ArcavenAE/sideshow/internal/atomicfile"
 	"github.com/ArcavenAE/sideshow/internal/pack"
+	"github.com/ArcavenAE/sideshow/internal/repopath"
 )
 
 // Run creates a minimal _bmad/ config shim in the target project directory.
@@ -53,6 +55,7 @@ func Run(projectRoot string, userName string, allowed ...string) error {
 
 	bmadDir := filepath.Join(projectRoot, "_bmad")
 	created := 0
+	var refusals []error
 
 	for _, mod := range modules {
 		destDir := filepath.Join(bmadDir, mod.code)
@@ -61,6 +64,11 @@ func Run(projectRoot string, userName string, allowed ...string) error {
 		// Don't overwrite existing config
 		if _, err := os.Stat(destFile); err == nil {
 			fmt.Printf("  skip %s/config.yaml (exists)\n", mod.code)
+			continue
+		}
+
+		if _, err := repopath.Resolve(projectRoot, destFile, allowed); err != nil {
+			refusals = append(refusals, err)
 			continue
 		}
 
@@ -86,10 +94,18 @@ func Run(projectRoot string, userName string, allowed ...string) error {
 	// Create _bmad-output directory if output_folder references it
 	outputDir := filepath.Join(projectRoot, "_bmad-output")
 	if _, err := os.Stat(outputDir); os.IsNotExist(err) {
-		if err := os.MkdirAll(outputDir, 0o755); err != nil {
-			return fmt.Errorf("create output dir: %w", err)
+		if _, kerr := repopath.Resolve(projectRoot, outputDir, allowed); kerr != nil {
+			refusals = append(refusals, kerr)
+		} else {
+			if err := os.MkdirAll(outputDir, 0o755); err != nil {
+				return fmt.Errorf("create output dir: %w", err)
+			}
+			fmt.Printf("  created _bmad-output/\n")
 		}
-		fmt.Printf("  created _bmad-output/\n")
+	}
+
+	if len(refusals) > 0 {
+		return fmt.Errorf("%d write(s) refused: %w", len(refusals), errors.Join(refusals...))
 	}
 
 	if created == 0 {

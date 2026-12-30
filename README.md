@@ -199,6 +199,11 @@ sideshow use bmad 6.10.0
 # Run once per repo.
 cd ~/work/myrepo && sideshow project init bmad
 
+# `init` and `project init` write only inside the repo. If a file or folder
+# in the repo links to a place outside it on purpose, name that place. The
+# refusal prints the path to pass. A refused write exits 1.
+sideshow project init bmad --allow-outside ~/dotfiles/CLAUDE.md
+
 # Stop serving a repo's custom skills (throwaway checkout, wrong-dir
 # init): removes it from the source registry; the next sync withdraws
 # its skills. Note that syncing from inside a repo that still carries

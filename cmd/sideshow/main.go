@@ -18,6 +18,7 @@ import (
 	"github.com/ArcavenAE/sideshow/internal/permissions"
 	"github.com/ArcavenAE/sideshow/internal/project"
 	"github.com/ArcavenAE/sideshow/internal/release"
+	"github.com/ArcavenAE/sideshow/internal/repopath"
 	"github.com/ArcavenAE/sideshow/internal/weave"
 )
 
@@ -33,17 +34,21 @@ func usage() {
 
 Usage:
   sideshow install <pack> --from <path>   Install a pack from a local path
-  sideshow init [--user <name>] [--project <path>]
+  sideshow init [--user <name>] [--project <path>] [--allow-outside <path>]...
                                           Create config shim for BMAD agents
   sideshow init --scope project [--manifest <path>] [--pack <name>] [--dry-run]
+                [--allow-outside <path>]...
                                           Distribute pack artifacts to subrepos
   sideshow use <pack> <version>           Activate an installed version + sync bindings
   sideshow list                           List installed packs (all versions, active marked)
   sideshow commands sync                  Sync commands + skills bindings (pack content
                                           and registered _<pack>-custom/skills/ sources)
-  sideshow project init <pack> [--user-name <name>] [--dry-run]
+  sideshow project init <pack> [--user-name <name>] [--allow-outside <path>]... [--dry-run]
                                           Apply consumer-repo convention to cwd and
-                                          register it as a custom-skills source
+                                          register it as a custom-skills source.
+                                          init and project init write only inside the
+                                          repo; --allow-outside names a path outside it
+                                          that may be written. A refused write exits 1.
   sideshow project unregister <pack> [--repo <path>]
                                           Remove a repo from the custom-skills source
                                           registry (next sync withdraws its skills)
@@ -242,9 +247,16 @@ func runInit(args []string) error {
 	var manifestPath string
 	var packName string
 	var dryRun bool
+	var allowOutside []string
 
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
+		case "--allow-outside":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return errors.New("--allow-outside needs a path")
+			}
+			i++
+			allowOutside = append(allowOutside, args[i])
 		case "--user":
 			if i+1 < len(args) {
 				userName = args[i+1]
@@ -278,14 +290,14 @@ func runInit(args []string) error {
 	}
 
 	if scope == "project" {
-		return runInitProject(projectRoot, manifestPath, packName, dryRun)
+		return runInitProject(projectRoot, manifestPath, packName, dryRun, allowOutside...)
 	}
 
 	// Default: repo-scope init (existing behavior)
-	return sideshowinit.Run(projectRoot, userName)
+	return sideshowinit.Run(projectRoot, userName, allowOutside...)
 }
 
-func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool) error {
+func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool, allowOutside ...string) error {
 	// Resolve project root
 	if projectRoot == "" {
 		var err error
@@ -326,7 +338,20 @@ func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool) e
 	fmt.Printf("Project: %s\n", filepath.Base(projectRoot))
 	fmt.Printf("Repos: %d present, %d not cloned\n\n", present, absent)
 
-	// Initialize project identity
+	// Initialize project identity. Without one there is no project to record
+	// against, so a refusal here stops the run before any write.
+	existingID, err := project.LoadIdentity(projectRoot)
+	if err != nil {
+		return err
+	}
+	if existingID == nil {
+		if _, err := repopath.Resolve(projectRoot, project.IdentityPath(projectRoot), allowOutside); err != nil {
+			if dryRun {
+				fmt.Printf("would refuse: %v\n", err)
+			}
+			return fmt.Errorf("write refused: %w", err)
+		}
+	}
 	id, err := project.InitIdentity(projectRoot, filepath.Base(projectRoot), filepath.Base(manifestPath))
 	if err != nil {
 		return fmt.Errorf("init project identity: %w", err)
@@ -398,6 +423,8 @@ func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool) e
 			PackName:    p.name,
 			PackVersion: p.version,
 			PackRoot:    p.root,
+
+			AllowOutside: allowOutside,
 		}
 
 		for _, repo := range repos {
@@ -461,13 +488,16 @@ func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool) e
 	}
 
 	// Print summary
-	var wrote, merged, skipped, conflicts, errors, skippedRepos int
+	var wrote, merged, skipped, conflicts, failed, skippedRepos, refused int
 	for _, r := range allResults {
 		if r.Skipped {
 			skippedRepos++
 			continue
 		}
 		for _, a := range r.Actions {
+			if a.Refused {
+				refused++
+			}
 			switch a.Status {
 			case "wrote":
 				wrote++
@@ -478,7 +508,7 @@ func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool) e
 			case "conflict":
 				conflicts++
 			case "error":
-				errors++
+				failed++
 			}
 		}
 	}
@@ -488,7 +518,7 @@ func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool) e
 	}
 	fmt.Printf("Summary: %d repos processed, %d not cloned\n", present, absent)
 	fmt.Printf("  %d wrote, %d merged, %d skipped, %d conflicts, %d errors\n",
-		wrote, merged, skipped, conflicts, errors)
+		wrote, merged, skipped, conflicts, failed)
 
 	// Session restart warning
 	if wrote > 0 || merged > 0 || dryRun {
@@ -507,7 +537,15 @@ func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool) e
 		fmt.Println("└─────────────────────────────────────────────────┘")
 	}
 
-	return nil
+	return refusedError(refused)
+}
+
+// refusedError makes a run that refused a write exit nonzero.
+func refusedError(n int) error {
+	if n == 0 {
+		return nil
+	}
+	return fmt.Errorf("%d write(s) refused because they would land outside the repo or through a link that points at nothing", n)
 }
 
 func statusIcon(status string) string {
@@ -842,7 +880,7 @@ func runProjectUnregister(args []string) error {
 }
 
 // projectInitUsage is the per-command usage string, read by usage_drift_test.go.
-const projectInitUsage = "usage: sideshow project init <pack> [--user-name <name>] [--dry-run]"
+const projectInitUsage = "usage: sideshow project init <pack> [--user-name <name>] [--allow-outside <path>]... [--dry-run]"
 
 func runProjectInitForPack(args []string) error {
 	if len(args) < 1 {
@@ -851,6 +889,7 @@ func runProjectInitForPack(args []string) error {
 	packName := args[0]
 	dryRun := false
 	userName := ""
+	var allowOutside []string
 	for i := 1; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -864,6 +903,18 @@ func runProjectInitForPack(args []string) error {
 			userName = args[i]
 		case strings.HasPrefix(a, "--user-name="):
 			userName = strings.TrimPrefix(a, "--user-name=")
+		case a == "--allow-outside":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return errors.New("--allow-outside needs a path")
+			}
+			i++
+			allowOutside = append(allowOutside, args[i])
+		case strings.HasPrefix(a, "--allow-outside="):
+			v := strings.TrimPrefix(a, "--allow-outside=")
+			if v == "" {
+				return errors.New("--allow-outside needs a path")
+			}
+			allowOutside = append(allowOutside, v)
 		}
 	}
 
@@ -894,11 +945,22 @@ func runProjectInitForPack(args []string) error {
 	}
 
 	// Create per-repo directories (checked in by convention).
+	refused := 0
+	report := func(err error) {
+		refused++
+		if dryRun {
+			fmt.Printf("  would refuse: %v\n", err)
+			return
+		}
+		fmt.Fprintf(os.Stderr, "  error: %v\n", err)
+	}
 	customDir := filepath.Join(cwd, fmt.Sprintf("_%s-custom", packName))
 	outputDir := filepath.Join(cwd, fmt.Sprintf("_%s-output", packName))
 	for _, d := range []string{customDir, outputDir} {
 		if _, statErr := os.Stat(d); os.IsNotExist(statErr) {
-			if dryRun {
+			if _, err := repopath.Resolve(cwd, d, allowOutside); err != nil {
+				report(err)
+			} else if dryRun {
 				fmt.Printf("  would create %s/\n", filepath.Base(d))
 			} else {
 				if err := os.MkdirAll(d, 0o755); err != nil {
@@ -942,6 +1004,8 @@ func runProjectInitForPack(args []string) error {
 		PackName:    packYAML.Name,
 		PackVersion: packYAML.Version,
 		PackRoot:    packRoot,
+
+		AllowOutside: allowOutside,
 		PriorChecksums: distribute.PriorChecksums(
 			reg, projectID, root, project.SingleRepoManifest, repo.Name, packYAML.Name),
 		PriorRuleChecksums: distribute.PriorRuleChecksums(
@@ -956,7 +1020,13 @@ func runProjectInitForPack(args []string) error {
 	// Seed the identity the pack no longer ships (aae-orc-jy1j). After
 	// the distribute step, which is what gitignores the user layer.
 	if seedsIdentity(packName) {
-		if err := seedIdentity(cwd, customDir, userName, dryRun); err != nil {
+		err := seedIdentity(cwd, customDir, userName, dryRun, allowOutside...)
+		var outside *repopath.OutsideError
+		var missing *repopath.MissingTargetError
+		switch {
+		case errors.As(err, &outside), errors.As(err, &missing):
+			report(err)
+		case err != nil:
 			return err
 		}
 	}
@@ -989,6 +1059,13 @@ func runProjectInitForPack(args []string) error {
 			skipped++
 			fmt.Printf("  %s: skipped %s: %s\n", a.Type, a.Path, a.Detail)
 		case "error":
+			if a.Refused {
+				refused++
+				if dryRun {
+					fmt.Printf("  %s: %s: %s\n", a.Type, a.Path, a.Detail)
+					continue
+				}
+			}
 			fmt.Fprintf(os.Stderr, "  %s: error %s: %s\n", a.Type, a.Path, a.Detail)
 		}
 	}
@@ -1024,7 +1101,7 @@ func runProjectInitForPack(args []string) error {
 	if err := runWeave(cwd, packName, dryRun); err != nil {
 		return err
 	}
-	return nil
+	return refusedError(refused)
 }
 
 // runWeave applies the repo's weave declaration, if it has one.
