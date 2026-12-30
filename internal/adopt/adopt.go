@@ -20,6 +20,7 @@ package adopt
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -202,7 +203,14 @@ func Adopt(opts Options) (*Outcome, error) {
 	}
 	_, refusal := repopath.Resolve(opts.RepoDir, localSettings, opts.AllowOutside)
 	if refusal == nil && storeErr == nil {
-		refusal = enable.CheckDestinations(eOpts)
+		// Only a path refusal stops here. Any other failure is enable's to
+		// report, and the dry run's preflight predicts it.
+		err := enable.CheckDestinations(eOpts)
+		var outside *repopath.OutsideError
+		var missing *repopath.MissingTargetError
+		if errors.As(err, &outside) || errors.As(err, &missing) {
+			refusal = err
+		}
 	}
 	if refusal != nil {
 		if opts.DryRun {

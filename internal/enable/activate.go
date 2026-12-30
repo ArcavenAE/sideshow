@@ -136,8 +136,6 @@ func Deactivate(opts Options) error {
 	return nil
 }
 
-// setAgentKey writes the agent key, refusing a foreign value.
-// Returns changed=false when the key already holds agent.
 // agentKey reads the default agent, and whether the file sets one.
 func agentKey(path string) (string, bool, error) {
 	settings, _, err := readSettingsJSON(path)
@@ -149,6 +147,8 @@ func agentKey(path string) (string, bool, error) {
 	return agent, set, nil
 }
 
+// setAgentKey writes the agent key, refusing a foreign value.
+// Returns changed=false when the key already holds agent.
 func setAgentKey(path, agent, prefix string) (changed bool, prev string, err error) {
 	settings, _, err := readSettingsJSON(path)
 	if err != nil {

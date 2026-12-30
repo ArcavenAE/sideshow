@@ -11,7 +11,7 @@ import (
 
 const adoptUsage = "usage: sideshow adopt <pack>[@<version>] [--repo <path>] [--scope local|project] " +
 	"[--allow-version-change] [--rewrite-agent] [--dry-run] [--override-stale-lock] [--finish] " +
-	"[--migrate-user-scope [--also-repo <path>] [--sweep-root <dir>] [--commit-consent] [--yes]]"
+	"[--migrate-user-scope [--also-repo <path>] [--sweep-root <dir>] [--commit-consent] [--yes]] [--allow-outside <path>]"
 
 // adoptArgs is what runAdopt's arguments ask for.
 type adoptArgs struct {
@@ -40,6 +40,13 @@ func parseAdoptArgs(args []string) (*adoptArgs, error) {
 		return nil
 	}
 	for i := 1; i < len(args); i++ {
+		if v, next, ok, err := allowOutsideArg(args, i); ok {
+			if err != nil {
+				return nil, err
+			}
+			opts.AllowOutside, mig.AllowOutside, i = append(opts.AllowOutside, v), append(mig.AllowOutside, v), next
+			continue
+		}
 		switch args[i] {
 		case "--repo":
 			if err := need(i, "--repo", "a path"); err != nil {

@@ -269,6 +269,12 @@ sideshow adopt vsdd-factory
 sideshow adopt vsdd-factory --finish    # print-only residue report
 ```
 
+`enable`, `disable`, `activate`, `deactivate`, `adopt` and `install --scope
+project` refuse a write that would land outside the repo. If `.claude` or another
+folder links outside on purpose, pass `--allow-outside <path>` with the path the
+refusal prints. `disable` needs it again, since nothing records it. A refused
+`install --scope project` still installs the pack and exits 1.
+
 Runbook: [`docs/repo-bindings-enablement.md`](docs/repo-bindings-enablement.md).
 Why this channel exists and what it deliberately does differently:
 [`docs/unshaping-spec.md`](docs/unshaping-spec.md),

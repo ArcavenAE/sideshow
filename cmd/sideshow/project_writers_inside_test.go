@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +12,7 @@ import (
 )
 
 func TestInstallScopeProjectRefusesLinkedSettings(t *testing.T) {
-	t.Setenv("SIDESHOW_HOME", t.TempDir())
+	sideshowHome(t)
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "pack.yaml"), []byte("name: demo\nversion: 1.0.0\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -51,7 +52,7 @@ func TestInstallScopeProjectRefusesLinkedSettings(t *testing.T) {
 }
 
 func TestProjectWriteCommandsTakeAllowOutside(t *testing.T) {
-	t.Setenv("SIDESHOW_HOME", t.TempDir())
+	sideshowHome(t)
 	args := []string{"demo", "--allow-outside", "/a", "--allow-outside=/b"}
 	want := "/a,/b"
 
@@ -104,7 +105,7 @@ func TestProjectWriteCommandsTakeAllowOutside(t *testing.T) {
 }
 
 func TestInstallScopeProjectRefusesASettingsLinkThatPointsAtNothing(t *testing.T) {
-	t.Setenv("SIDESHOW_HOME", t.TempDir())
+	sideshowHome(t)
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "pack.yaml"), []byte("name: demo\nversion: 1.0.0\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -127,4 +128,20 @@ func TestInstallScopeProjectRefusesASettingsLinkThatPointsAtNothing(t *testing.T
 	if _, err := os.Lstat(target); !os.IsNotExist(err) {
 		t.Errorf("the missing target was created (lstat: %v)", err)
 	}
+}
+
+// sideshowHome points SIDESHOW_HOME at a scratch folder. An installed pack is
+// read-only, so write permission is put back before the folder is removed.
+func sideshowHome(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("SIDESHOW_HOME", home)
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(path, 0o755)
+			}
+			return nil
+		})
+	})
 }
