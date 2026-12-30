@@ -254,7 +254,8 @@ func TestLibrary_RefusesAGitFileThatPointsNowhere(t *testing.T) {
 	freezeSafeHome(t)
 	lib := versionedLibrary(t, libVersion)
 	writeLibFile(t, filepath.Join(lib, ".git"), "gitdir: "+filepath.Join(t.TempDir(), "gone")+"\n")
-	refused(t, lib, InstallOptions{Activate: true}, "not a git repository")
+	// The wording differs between git versions; the failed call is what counts.
+	refused(t, lib, InstallOptions{Activate: true}, "git rev-parse")
 }
 
 func TestLibrary_AnOrdinaryInstallKeepsTheRecordedHashes(t *testing.T) {
