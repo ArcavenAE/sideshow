@@ -20,6 +20,7 @@ package adopt
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -36,16 +37,19 @@ import (
 	"github.com/ArcavenAE/sideshow/internal/ledger"
 	"github.com/ArcavenAE/sideshow/internal/pack"
 	"github.com/ArcavenAE/sideshow/internal/preserve"
+	"github.com/ArcavenAE/sideshow/internal/repopath"
 )
 
 // Options configures an adoption.
 type Options struct {
-	RepoDir    string
-	Pack       string
-	Version    string // "" adopts at the foreign tree's running version
-	Scope      bindings.RepoScope
-	LedgerPath string
-	ConfigDir  string
+	// AllowOutside names paths outside the repo that may be written.
+	AllowOutside []string
+	RepoDir      string
+	Pack         string
+	Version      string // "" adopts at the foreign tree's running version
+	Scope        bindings.RepoScope
+	LedgerPath   string
+	ConfigDir    string
 	// OverrideStaleLock passes through to enable's factory guard.
 	OverrideStaleLock bool
 	// AllowVersionChange permits adopting at a version other than the
@@ -184,6 +188,37 @@ func Adopt(opts Options) (*Outcome, error) {
 	}
 	agentBefore := readAgentKey(opts.RepoDir)
 
+	// The suppression and the enable write into the repo. Both are checked
+	// here, so a refusal comes before either.
+	localSettings, err := foreign.SettingsPath(opts.RepoDir, opts.ConfigDir, foreign.ScopeLocal)
+	if err != nil {
+		return nil, err
+	}
+	eOpts := enable.Options{
+		RepoDir: opts.RepoDir, Pack: opts.Pack, Version: adoptVersion,
+		Scope: opts.Scope, LedgerPath: opts.LedgerPath, ConfigDir: opts.ConfigDir,
+		OverrideStaleLock: opts.OverrideStaleLock, AllowOutside: opts.AllowOutside,
+		StoreRoot: opts.StoreRoot, Prefix: opts.Prefix, BoundDir: opts.BoundDir,
+		Now: opts.Now,
+	}
+	_, refusal := repopath.Resolve(opts.RepoDir, localSettings, opts.AllowOutside)
+	if refusal == nil && storeErr == nil {
+		// Only a path refusal stops here. Any other failure is enable's to
+		// report, and the dry run's preflight predicts it.
+		err := enable.CheckDestinations(eOpts)
+		var outside *repopath.OutsideError
+		var missing *repopath.MissingTargetError
+		if errors.As(err, &outside) || errors.As(err, &missing) {
+			refusal = err
+		}
+	}
+	if refusal != nil {
+		if opts.DryRun {
+			fmt.Printf("would refuse: %v\n", refusal)
+		}
+		return nil, fmt.Errorf("write refused: %w", refusal)
+	}
+
 	if opts.DryRun {
 		// The dry run's job is to predict the real run, so it runs the
 		// same preflight enable will (D1, report on the .23 pilot).
@@ -227,10 +262,6 @@ func Adopt(opts Options) (*Outcome, error) {
 	// one the user-scope migration wrote) has a TRUE in the very key
 	// suppression overwrites, and dropping that key would switch the
 	// foreign channel off in a repo nobody converted.
-	localSettings, err := foreign.SettingsPath(opts.RepoDir, opts.ConfigDir, foreign.ScopeLocal)
-	if err != nil {
-		return nil, err
-	}
 	priorEnable, err := foreign.ReadEnable(localSettings, identity)
 	if err != nil {
 		return nil, err
@@ -242,13 +273,6 @@ func Adopt(opts Options) (*Outcome, error) {
 
 	// Step 2: enable the sideshow channel; roll the suppression back
 	// on any failure so the repo is exactly as found.
-	eOpts := enable.Options{
-		RepoDir: opts.RepoDir, Pack: opts.Pack, Version: adoptVersion,
-		Scope: opts.Scope, LedgerPath: opts.LedgerPath, ConfigDir: opts.ConfigDir,
-		OverrideStaleLock: opts.OverrideStaleLock,
-		StoreRoot:         opts.StoreRoot, Prefix: opts.Prefix, BoundDir: opts.BoundDir,
-		Now: opts.Now,
-	}
 	if err := enable.Enable(eOpts); err != nil {
 		rollbackSuppression(opts.RepoDir, identity, priorEnable, settingsCreated)
 		return nil, fmt.Errorf("enable failed; suppression rolled back, repo unchanged: %w", err)

@@ -31,8 +31,8 @@ func runDeactivate(args []string) error {
 
 // The per-command usage strings, read by usage_drift_test.go.
 const (
-	activateUsage   = "usage: sideshow activate <pack> [--repo <path>] [--agent <name>]"
-	deactivateUsage = "usage: sideshow deactivate <pack> [--repo <path>]"
+	activateUsage   = "usage: sideshow activate <pack> [--repo <path>] [--agent <name>] [--allow-outside <path>]..."
+	deactivateUsage = "usage: sideshow deactivate <pack> [--repo <path>] [--allow-outside <path>]..."
 )
 
 // parseActivate and parseDeactivate are the parsers the two runners call,
@@ -63,6 +63,13 @@ func parseActivateArgs(verb string, args []string) (*enable.Options, string, err
 	opts := &enable.Options{Pack: packName, Version: version, RepoDir: repoDir}
 	agent := ""
 	for i := 1; i < len(args); i++ {
+		if v, next, ok, err := allowOutsideArg(args, i); ok {
+			if err != nil {
+				return nil, "", err
+			}
+			opts.AllowOutside, i = append(opts.AllowOutside, v), next
+			continue
+		}
 		switch args[i] {
 		case "--repo":
 			if i+1 >= len(args) {

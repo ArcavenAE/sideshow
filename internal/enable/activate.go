@@ -67,6 +67,15 @@ func Activate(opts Options, agentOverride string) error {
 	}
 
 	settings := settingsFile(opts.RepoDir, bindings.RepoScope(row.SettingsScope))
+	current, set, err := agentKey(settings)
+	if err != nil {
+		return err
+	}
+	if !set || (current != agent && strings.HasPrefix(current, prefix+"-")) {
+		if err := checkInside(opts.RepoDir, opts.AllowOutside, settings); err != nil {
+			return err
+		}
+	}
 	changed, prev, err := setAgentKey(settings, agent, prefix)
 	if err != nil {
 		return err
@@ -103,6 +112,15 @@ func Deactivate(opts Options) error {
 	}
 
 	settings := settingsFile(opts.RepoDir, scope)
+	current, set, err := agentKey(settings)
+	if err != nil {
+		return err
+	}
+	if set && strings.HasPrefix(current, prefix+"-") {
+		if err := checkInside(opts.RepoDir, opts.AllowOutside, settings); err != nil {
+			return err
+		}
+	}
 	removed, prev, err := clearAgentKey(settings, prefix)
 	if err != nil {
 		return err
@@ -116,6 +134,17 @@ func Deactivate(opts Options) error {
 		fmt.Printf("deactivated: default agent %s removed in %s (bindings stay enabled; 'sideshow disable' removes those)\n", prev, opts.RepoDir)
 	}
 	return nil
+}
+
+// agentKey reads the default agent, and whether the file sets one.
+func agentKey(path string) (string, bool, error) {
+	settings, _, err := readSettingsJSON(path)
+	if err != nil {
+		return "", false, err
+	}
+	raw, set := settings["agent"]
+	agent, _ := raw.(string)
+	return agent, set, nil
 }
 
 // setAgentKey writes the agent key, refusing a foreign value.

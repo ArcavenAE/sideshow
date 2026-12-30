@@ -56,19 +56,19 @@ Usage:
                                           registry (next sync withdraws its skills)
   sideshow status                         Show installation status
   sideshow coexist <pack> [--repo <path>] [--sideshow-active]  Read-only foreign-install census and coexistence findings
-  sideshow enable <pack>[@<ver>] [--repo <path>] [--scope local|project] [--override-stale-lock]  Activate a pack in one repo (repo-bindings)
-  sideshow disable <pack> [--repo <path>] [--override-stale-lock]  Reverse an enable exactly (ledger replay)
-  sideshow activate <pack> [--repo <path>] [--agent <name>]  Consented persona flip (repo default agent)
-  sideshow deactivate <pack> [--repo <path>]  Remove the persona flip only (prefix-guarded)
+  sideshow enable <pack>[@<ver>] [--repo <path>] [--scope local|project] [--override-stale-lock] [--allow-outside <path>]...  Activate a pack in one repo (repo-bindings)
+  sideshow disable <pack> [--repo <path>] [--override-stale-lock] [--allow-outside <path>]...  Reverse an enable exactly (ledger replay)
+  sideshow activate <pack> [--repo <path>] [--agent <name>] [--allow-outside <path>]...  Consented persona flip (repo default agent)
+  sideshow deactivate <pack> [--repo <path>] [--allow-outside <path>]...  Remove the persona flip only (prefix-guarded)
   sideshow coexist-check <pack> [--repo <path>]  Read-only enable/adopt preflight (ten checks)
   sideshow doctor [<pack>] [--layer <n,...>] [--repo <path>] [--json] [--strict]
                                           Read-only health report over store, receipts,
                                           and ledger (layers 1,3,4,5; docs/doctor-spec.md)
   sideshow adopt <pack>[@<ver>] [--repo <path>] [--scope local|project] [--allow-version-change]
-                                          [--rewrite-agent] [--dry-run] [--override-stale-lock]  Convert a repo from the foreign (claude-mp) channel
+                                          [--rewrite-agent] [--dry-run] [--override-stale-lock] [--allow-outside <path>]...  Convert a repo from the foreign (claude-mp) channel
   sideshow adopt <pack> --finish          Report remaining foreign residue (print-only)
   sideshow adopt <pack> --migrate-user-scope [--also-repo <path>] [--sweep-root <dir>] [--commit-consent]
-                                          [--override-stale-lock] [--yes]
+                                          [--override-stale-lock] [--yes] [--allow-outside <path>]...
                                           Move a machine-wide foreign enable to per-repo enables
   sideshow version                        Show version
 
@@ -80,6 +80,8 @@ Install options:
   --force                Write over a version already in the store (default: refuse)
   --no-permissions       Don't configure Claude Code read permissions
   --scope user|project   Where to add permissions (default: user)
+  --allow-outside <path> With --scope project, allow a write outside the project
+                         at this path (repeatable)
 
 Init options:
   --user <name>          Name agents should call you (default: from pack config)
@@ -103,7 +105,7 @@ Examples:
 // verbHelp is the usage line and flags of the verbs that have help of
 // their own; any other verb falls back to the full usage (sideshow#100).
 var verbHelp = map[string]string{
-	"enable": `Usage: sideshow enable <pack>[@<version>] [--repo <path>] [--scope local|project] [--override-stale-lock]
+	"enable": `Usage: sideshow enable <pack>[@<version>] [--repo <path>] [--scope local|project] [--override-stale-lock] [--allow-outside <path>]...
 
 Activate a pack in one repo (repo-bindings).
 
@@ -112,14 +114,17 @@ Flags:
   --scope local|project  local (default) keeps registration in settings.local.json;
                          project copies the pack in and commits registration to settings.json
   --override-stale-lock  Proceed past a stale running-factory lock
+  --allow-outside <path> Allow a write outside the repo at this path (repeatable)
 `,
-	"disable": `Usage: sideshow disable <pack> [--repo <path>] [--override-stale-lock]
+	"disable": `Usage: sideshow disable <pack> [--repo <path>] [--override-stale-lock] [--allow-outside <path>]...
 
 Reverse an enable exactly (ledger replay).
 
 Flags:
   --repo <path>          Repo to disable in (default: current directory)
   --override-stale-lock  Proceed past a stale running-factory lock
+  --allow-outside <path> Allow a write outside the repo at this path (repeatable)
+                         Needed again here if enable needed it
 `,
 }
 
@@ -642,7 +647,7 @@ var sha256DigestRE = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
 func runInstall(args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: sideshow install <pack> --from <path> [--sha256 <digest>] [--yes] [--force] [--no-activate] [--no-permissions] [--scope user|project]")
+		return fmt.Errorf("usage: sideshow install <pack> --from <path> [--sha256 <digest>] [--yes] [--force] [--no-activate] [--no-permissions] [--allow-outside <path>]... [--scope user|project]")
 	}
 
 	name := args[0]
@@ -654,8 +659,16 @@ func runInstall(args []string) error {
 	force := false
 	scope := permissions.ScopeUser
 	scopeExplicit := false
+	var allowOutside []string
 
 	for i := 1; i < len(args); i++ {
+		if v, next, ok, err := allowOutsideArg(args, i); ok {
+			if err != nil {
+				return err
+			}
+			allowOutside, i = append(allowOutside, v), next
+			continue
+		}
 		switch args[i] {
 		case "--from":
 			if i+1 < len(args) {
@@ -749,7 +762,12 @@ func runInstall(args []string) error {
 		return nil
 	}
 
-	if err := permissions.ConfigureForScope(scope, packPath, "."); err != nil {
+	if err := permissions.ConfigureForScope(scope, packPath, ".", allowOutside...); err != nil {
+		var outside *repopath.OutsideError
+		var missing *repopath.MissingTargetError
+		if errors.As(err, &outside) || errors.As(err, &missing) {
+			return fmt.Errorf("%s is installed, but its permission was not written: %w", name, err)
+		}
 		fmt.Fprintf(os.Stderr, "warning: failed to configure permissions: %v\n", err)
 		fmt.Println("You may need to add the permission manually or accept prompts in Claude Code.")
 	}

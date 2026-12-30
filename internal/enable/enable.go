@@ -9,7 +9,9 @@ package enable
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -27,12 +29,14 @@ import (
 
 // Options configures Enable and Disable.
 type Options struct {
-	RepoDir    string
-	Pack       string
-	Version    string // "" resolves the registered version
-	Scope      bindings.RepoScope
-	LedgerPath string // "" means ledger.Path()
-	ConfigDir  string // "" means foreign.ConfigDir()
+	// AllowOutside names paths outside the repo that may be written.
+	AllowOutside []string
+	RepoDir      string
+	Pack         string
+	Version      string // "" resolves the registered version
+	Scope        bindings.RepoScope
+	LedgerPath   string // "" means ledger.Path()
+	ConfigDir    string // "" means foreign.ConfigDir()
 	// OverrideStaleLock permits proceeding past an EXPIRED factory
 	// lock and the soft in-flight signals. Hard signals never pass.
 	OverrideStaleLock bool
@@ -99,6 +103,15 @@ func Enable(opts Options) error {
 
 	inv, err := bindings.DiscoverPluginLayout(pack.InstalledPack{Name: opts.Pack, Version: opts.Version, Path: storeRoot})
 	if err != nil {
+		return err
+	}
+
+	// Before anything is written, in the repo or the store.
+	destinations, err := enableDestinations(opts, inv, prefix)
+	if err != nil {
+		return err
+	}
+	if err := checkInside(opts.RepoDir, opts.AllowOutside, destinations...); err != nil {
 		return err
 	}
 
@@ -306,6 +319,15 @@ func Disable(opts Options) error {
 	}
 
 	settings := settingsFile(opts.RepoDir, bindings.RepoScope(row.SettingsScope))
+	// Every path is checked before the first removal, so a refused disable
+	// keeps its row and a later one can be given --allow-outside.
+	// A repo folder that is gone holds nothing to check, and disable is how
+	// its row is retired.
+	if _, statErr := os.Stat(opts.RepoDir); !errors.Is(statErr, fs.ErrNotExist) {
+		if err := checkInside(opts.RepoDir, opts.AllowOutside, removalPaths(opts.RepoDir, settings, arts)...); err != nil {
+			return err
+		}
+	}
 	// The hook chain is removed before the env shim, so a settings file
 	// the shim removal would refuse must be refused before either runs.
 	if err := bindings.PreflightSettingsShape(settings); err != nil {

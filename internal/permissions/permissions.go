@@ -9,6 +9,7 @@ import (
 
 	"github.com/ArcavenAE/sideshow/internal/atomicfile"
 	"github.com/ArcavenAE/sideshow/internal/foreign"
+	"github.com/ArcavenAE/sideshow/internal/repopath"
 )
 
 // Scope determines where permissions are configured.
@@ -171,7 +172,7 @@ func anchorAbsolute(path string) string {
 // the double-slash anchored form; the single-slash rule an earlier
 // install wrote for the same path is replaced, and any other entry is
 // left alone.
-func ConfigureForScope(scope Scope, packPath string, projectRoot string) error {
+func ConfigureForScope(scope Scope, packPath string, projectRoot string, allowOutside ...string) error {
 	settingsPath := SettingsPath(scope, projectRoot)
 
 	settings, err := LoadSettings(settingsPath)
@@ -195,6 +196,13 @@ func ConfigureForScope(scope Scope, packPath string, projectRoot string) error {
 	if !added && !replaced {
 		fmt.Printf("  Permission already configured in %s\n", settingsPath)
 		return nil
+	}
+
+	// The project's own settings file may not lead out of the project.
+	if scope == ScopeProject {
+		if _, err := repopath.Resolve(projectRoot, settingsPath, allowOutside); err != nil {
+			return err
+		}
 	}
 
 	if err := settings.Save(settingsPath); err != nil {
