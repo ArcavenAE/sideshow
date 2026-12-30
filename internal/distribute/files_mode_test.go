@@ -197,3 +197,28 @@ func TestDistributeFile_ModeCorrectionChangesOnlyExecBits(t *testing.T) {
 
 	wantMode(t, repo, "bin/gather", 0o700)
 }
+
+// A symlinked target's mode belongs to whatever it points at.
+func TestDistributeFile_ModeOfASymlinkedTargetIsLeftAlone(t *testing.T) {
+	packRoot, manifest := modePack(t)
+	repo := filesRepo(t)
+	opts := defaultOpts(packRoot)
+	opts.PriorChecksums = receiptsFor(ToRepo(repo, manifest, opts))
+
+	outside := filepath.Join(t.TempDir(), "private")
+	writeMode(t, outside, scriptBody, 0o600)
+	link := filepath.Join(repo.AbsPath, "bin/gather")
+	if err := os.Rename(outside, outside+".real"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(link, outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside+".real", link); err != nil {
+		t.Fatal(err)
+	}
+
+	ToRepo(repo, manifest, opts)
+
+	wantMode(t, repo, "bin/gather", 0o600)
+}
