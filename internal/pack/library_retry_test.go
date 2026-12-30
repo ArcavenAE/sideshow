@@ -2,6 +2,8 @@ package pack
 
 import (
 	"errors"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -69,7 +71,7 @@ func TestLibrary_AFailedLastFreezeIsFinishedByARetry(t *testing.T) {
 	real := freezeTop
 	t.Cleanup(func() { freezeTop = real })
 	freezeTop = func(string) error { return errors.New("no chmod") }
-	failedInstall(t, src, versionDir(libVersion), "current did not move")
+	failedInstall(t, src, versionDir(libVersion), "there is no current link")
 
 	freezeTop = real
 	mustInstallLib(t, src, InstallOptions{Activate: true})
@@ -81,7 +83,7 @@ func TestLibrary_AFailedActivationIsFinishedByARetry(t *testing.T) {
 	current := filepath.Join(PacksDir(), libName, "current")
 	writeLibFile(t, filepath.Join(current, "in-the-way"), "x")
 	src := versionedLibrary(t, libVersion)
-	failedInstall(t, src, versionDir(libVersion), "current did not move", "Tree hash: ")
+	failedInstall(t, src, versionDir(libVersion), "there is no current link", "Tree hash: ")
 
 	if err := os.Rename(current, filepath.Join(t.TempDir(), "aside")); err != nil {
 		t.Fatal(err)
@@ -103,7 +105,9 @@ func TestLibrary_AFailedRegistryWriteIsFinishedByARetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.Chmod(SideshowDir(), 0o755) })
-			failedInstall(t, src, versionDir(nextVersion), "current moved", "Tree hash: ")
+			failedInstall(t, src, versionDir(nextVersion), "current points at "+nextVersion, "Tree hash: ")
+			// current was moved by the attempt before this one.
+			failedInstall(t, src, "current points at "+nextVersion)
 
 			if err := os.Chmod(SideshowDir(), 0o755); err != nil {
 				t.Fatal(err)
@@ -290,5 +294,104 @@ func TestLibrary_RefusesARecordedVersionFromTheSameSource(t *testing.T) {
 	}
 	if strings.Contains(out, "Installing ") {
 		t.Errorf("a refused install started copying:\n%s", out)
+	}
+}
+
+// frozenFailure leaves a version in the store with no recorded hash.
+func frozenFailure(t *testing.T) string {
+	t.Helper()
+	freezeSafeHome(t)
+	src := versionedLibrary(t, libVersion)
+	real := freezeTop
+	t.Cleanup(func() { freezeTop = real })
+	freezeTop = func(string) error { return errors.New("no chmod") }
+	failedInstall(t, src)
+	freezeTop = real
+	return src
+}
+
+func chmodStored(t *testing.T, rel string, change func(os.FileMode) os.FileMode) os.FileMode {
+	t.Helper()
+	path := filepath.Join(versionDir(libVersion), rel)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := change(info.Mode().Perm())
+	if err := os.Chmod(path, next); err != nil {
+		t.Fatal(err)
+	}
+	return next
+}
+
+func TestLibrary_ARetryRefusesAChangedExecutableBit(t *testing.T) {
+	src := frozenFailure(t)
+	mode := chmodStored(t, roleFile, func(m os.FileMode) os.FileMode { return m ^ 0o100 })
+
+	_, err := installLib(t, src, InstallOptions{Activate: true})
+	if !errors.Is(err, ErrVersionInstalled) || !strings.Contains(err.Error(), "builder.md") {
+		t.Errorf("err = %v, want a refusal that names the file", err)
+	}
+	if reg, err := LoadRegistry(); err != nil || len(reg.Packs) != 0 {
+		t.Errorf("registry = %+v (%v), want nothing recorded", reg, err)
+	}
+	if _, err := os.Lstat(filepath.Join(PacksDir(), libName, "current")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("current was made by a refused retry (%v)", err)
+	}
+	if info, err := os.Stat(filepath.Join(versionDir(libVersion), roleFile)); err != nil || info.Mode().Perm() != mode {
+		t.Errorf("the file's mode changed (%v)", err)
+	}
+}
+
+func TestLibrary_ARetryFreezesTheWholeStoredFolder(t *testing.T) {
+	src := frozenFailure(t)
+	writable := func(m os.FileMode) os.FileMode { return m | 0o200 }
+	chmodStored(t, filepath.Dir(roleFile), writable)
+	chmodStored(t, roleFile, writable)
+
+	mustInstallLib(t, src, InstallOptions{Activate: true})
+	finished(t, libVersion)
+	err := filepath.WalkDir(versionDir(libVersion), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink == 0 && info.Mode().Perm()&0o222 != 0 {
+			t.Errorf("%s still has a write bit", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Not parallel: it swaps os.Stderr.
+func TestLibrary_AnUnreadableCurrentIsAWarning(t *testing.T) {
+	freezeSafeHome(t)
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := os.Stderr
+	os.Stderr = w
+	t.Cleanup(func() { os.Stderr = real })
+	noteErr := noteUnrecordedCurrent(libName)
+	os.Stderr = real
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noteErr != nil {
+		t.Errorf("err = %v, want none for a finished install", noteErr)
+	}
+	if !strings.Contains(string(out), "warning:") {
+		t.Errorf("no warning on stderr: %q", out)
 	}
 }
