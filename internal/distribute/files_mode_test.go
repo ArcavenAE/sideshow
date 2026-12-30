@@ -264,6 +264,14 @@ func TestDistributeFile_UpdateStillDropsSetIDBits(t *testing.T) {
 	if err := os.Chmod(target, 0o644|os.ModeSetuid|os.ModeSetgid); err != nil {
 		t.Fatal(err)
 	}
+	before, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Mode()&(os.ModeSetuid|os.ModeSetgid) == 0 {
+		t.Skipf("this file system did not keep a set-id bit: %v", before.Mode())
+	}
+	t.Logf("before the update: %v", before.Mode())
 	writeMode(t, filepath.Join(packRoot, "gather"), scriptBody+"echo more\n", 0o755)
 
 	ToRepo(repo, manifest, opts)
