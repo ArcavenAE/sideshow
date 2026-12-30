@@ -507,6 +507,9 @@ const (
 	sanOtherFile = "https://github.com/ArcavenAE/sideshow-packs/.github/workflows/intake-tests.yml"
 	sanOtherRepo = "https://github.com/ArcavenAE/sideshow/.github/workflows/build-pack.yml"
 	sanForkOwner = "https://github.com/someone/sideshow-packs/.github/workflows/build-pack.yml"
+	sanRelease   = "https://github.com/ArcavenAE/sideshow-packs/.github/workflows/release-pack.yml"
+
+	sanForkRelease = "https://github.com/someone/sideshow-packs/.github/workflows/release-pack.yml"
 )
 
 func TestIdentityPins(t *testing.T) {
@@ -518,6 +521,10 @@ func TestIdentityPins(t *testing.T) {
 	}{
 		{"build-pack on main", sanBuild + "@refs/heads/main", true, true},
 		{"reattest on main", sanReattest + "@refs/heads/main", true, false},
+		{"release-pack on main", sanRelease + "@refs/heads/main", true, true},
+		{"release-pack at a pack version tag", sanRelease + "@refs/tags/bmad-v6.12.4-r3", false, false},
+		{"release-pack on another branch", sanRelease + "@refs/heads/feature", false, false},
+		{"release-pack on a main-prefixed branch", sanRelease + "@refs/heads/main-2", false, false},
 		{"build-pack at a pack version tag", sanBuild + "@refs/tags/bmad-v6.12.4-r3", false, true},
 		{"build-pack at a vsdd-factory version tag", sanBuild + "@refs/tags/vsdd-factory-v1.0.0-rc.23", false, true},
 		{"build-pack at a non-version tag", sanBuild + "@refs/tags/latest", false, false},
@@ -540,6 +547,9 @@ func TestIdentityPins(t *testing.T) {
 		{"a fork owner on main", sanForkOwner + "@refs/heads/main", false, false},
 		{"an unanchored suffix on the SAN", sanBuild + "@refs/heads/main/../x", false, false},
 		{"a prefix before the SAN", "x" + sanBuild + "@refs/heads/main", false, false},
+		{"an unanchored suffix on the release-pack SAN", sanRelease + "@refs/heads/main/../x", false, false},
+		{"a prefix before the release-pack SAN", "x" + sanRelease + "@refs/heads/main", false, false},
+		{"release-pack in a fork on main", sanForkRelease + "@refs/heads/main", false, false},
 	}
 	attest := regexp.MustCompile(AttestIdentityRegexp)
 	blob := regexp.MustCompile(BlobIdentityRegexp)
