@@ -32,8 +32,8 @@ func runDisable(args []string) error {
 // The per-command usage strings. usage_drift_test.go reads them to check
 // the top-level help lines and the parsers against them.
 const (
-	enableUsage  = "usage: sideshow enable <pack>[@<version>] [--repo <path>] [--scope local|project] [--override-stale-lock] [--allow-outside <path>]"
-	disableUsage = "usage: sideshow disable <pack> [--repo <path>] [--override-stale-lock] [--allow-outside <path>]"
+	enableUsage  = "usage: sideshow enable <pack>[@<version>] [--repo <path>] [--scope local|project] [--override-stale-lock] [--allow-outside <path>]..."
+	disableUsage = "usage: sideshow disable <pack> [--repo <path>] [--override-stale-lock] [--allow-outside <path>]..."
 )
 
 // parseEnableArgs and parseDisableArgs are the parsers the two runners call.

@@ -70,7 +70,10 @@ func RenderBoundVariant(storeRoot string, inv *PluginInventory, packName, prefix
 		return nil, err
 	}
 
-	out := &PluginInventory{}
+	out, err := BoundInventory(inv, packName, prefix)
+	if err != nil {
+		return nil, err
+	}
 
 	for _, s := range inv.SkillDirs {
 		name := filepath.Base(s)
@@ -96,7 +99,6 @@ func RenderBoundVariant(storeRoot string, inv *PluginInventory, packName, prefix
 		); err != nil {
 			return nil, fmt.Errorf("render skill %s: %w", name, err)
 		}
-		out.SkillDirs = append(out.SkillDirs, filepath.ToSlash(dstRel))
 	}
 
 	for _, a := range inv.AgentFiles {
@@ -121,7 +123,6 @@ func RenderBoundVariant(storeRoot string, inv *PluginInventory, packName, prefix
 		if err := writeWithSourceMode(dst, data, src); err != nil {
 			return nil, fmt.Errorf("render agent %s: %w", a, err)
 		}
-		out.AgentFiles = append(out.AgentFiles, dstRel)
 	}
 
 	// Replace-disposition skills: the upstream activate/deactivate
@@ -143,9 +144,7 @@ func RenderBoundVariant(storeRoot string, inv *PluginInventory, packName, prefix
 		if err := os.WriteFile(dst, []byte(content), 0o644); err != nil {
 			return nil, fmt.Errorf("write replacement skill %s: %w", name, err)
 		}
-		out.SkillDirs = append(out.SkillDirs, filepath.ToSlash(dstRel))
 	}
-	sort.Strings(out.SkillDirs)
 
 	if err := translateExecManifest(storeRoot, destDir, inv, prefix); err != nil {
 		return nil, err
@@ -326,7 +325,26 @@ func translateExecManifest(storeRoot, destDir string, inv *PluginInventory, pref
 	return os.WriteFile(filepath.Join(destDir, execManifestName), []byte(strings.Join(out, "\n")+"\n"), 0o644)
 }
 
-// BoundInventory is the inventory RenderBoundVariant writes for inv.
+// BoundInventory is the inventory RenderBoundVariant writes for inv: the
+// prefixed names, plus the replacement skills. It writes nothing.
 func BoundInventory(inv *PluginInventory, packName, prefix string) (*PluginInventory, error) {
-	return &PluginInventory{}, nil
+	out := &PluginInventory{}
+	for _, s := range inv.SkillDirs {
+		out.SkillDirs = append(out.SkillDirs, "skills/"+prefix+"-"+filepath.Base(s))
+	}
+	for _, a := range inv.AgentFiles {
+		dstRel, err := prefixTopLevel(a, "agents", prefix)
+		if err != nil {
+			return nil, err
+		}
+		out.AgentFiles = append(out.AgentFiles, dstRel)
+	}
+	for _, ex := range inv.ExcludedSkills {
+		name := filepath.Base(ex)
+		if _, ok := replacementSkill(packName, prefix, name); ok {
+			out.SkillDirs = append(out.SkillDirs, "skills/"+prefix+"-"+name)
+		}
+	}
+	sort.Strings(out.SkillDirs)
+	return out, nil
 }

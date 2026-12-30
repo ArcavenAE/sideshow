@@ -9,7 +9,9 @@ package enable
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -105,7 +107,11 @@ func Enable(opts Options) error {
 	}
 
 	// Before anything is written, in the repo or the store.
-	if err := checkInside(opts.RepoDir, opts.AllowOutside, enableDestinations(opts, inv)...); err != nil {
+	destinations, err := enableDestinations(opts, inv, prefix)
+	if err != nil {
+		return err
+	}
+	if err := checkInside(opts.RepoDir, opts.AllowOutside, destinations...); err != nil {
 		return err
 	}
 
@@ -315,8 +321,12 @@ func Disable(opts Options) error {
 	settings := settingsFile(opts.RepoDir, bindings.RepoScope(row.SettingsScope))
 	// Every path is checked before the first removal, so a refused disable
 	// keeps its row and a later one can be given --allow-outside.
-	if err := checkInside(opts.RepoDir, opts.AllowOutside, removalPaths(opts.RepoDir, settings, arts)...); err != nil {
-		return err
+	// A repo folder that is gone holds nothing to check, and disable is how
+	// its row is retired.
+	if _, statErr := os.Stat(opts.RepoDir); !errors.Is(statErr, fs.ErrNotExist) {
+		if err := checkInside(opts.RepoDir, opts.AllowOutside, removalPaths(opts.RepoDir, settings, arts)...); err != nil {
+			return err
+		}
 	}
 	// The hook chain is removed before the env shim, so a settings file
 	// the shim removal would refuse must be refused before either runs.

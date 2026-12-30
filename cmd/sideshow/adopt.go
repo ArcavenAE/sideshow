@@ -11,7 +11,7 @@ import (
 
 const adoptUsage = "usage: sideshow adopt <pack>[@<version>] [--repo <path>] [--scope local|project] " +
 	"[--allow-version-change] [--rewrite-agent] [--dry-run] [--override-stale-lock] [--finish] " +
-	"[--migrate-user-scope [--also-repo <path>] [--sweep-root <dir>] [--commit-consent] [--yes]] [--allow-outside <path>]"
+	"[--migrate-user-scope [--also-repo <path>] [--sweep-root <dir>] [--commit-consent] [--yes]] [--allow-outside <path>]..."
 
 // adoptArgs is what runAdopt's arguments ask for.
 type adoptArgs struct {

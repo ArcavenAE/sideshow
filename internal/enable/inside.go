@@ -21,10 +21,15 @@ func checkInside(repoDir string, allowed []string, paths ...string) error {
 	return nil
 }
 
-// enableDestinations are the paths an enable of inv writes.
-func enableDestinations(opts Options, inv *bindings.PluginInventory) []string {
+// enableDestinations are the paths an enable of inv writes, under the names
+// the bound variant gives them.
+func enableDestinations(opts Options, inv *bindings.PluginInventory, prefix string) ([]string, error) {
+	bound, err := bindings.BoundInventory(inv, opts.Pack, prefix)
+	if err != nil {
+		return nil, err
+	}
 	target := bindings.RepoTarget{RepoDir: opts.RepoDir, Scope: opts.Scope}
-	return append(bindings.DestinationFolders(inv, target, opts.Pack), settingsFile(opts.RepoDir, opts.Scope))
+	return append(bindings.DestinationFolders(bound, target, opts.Pack), settingsFile(opts.RepoDir, opts.Scope)), nil
 }
 
 // CheckDestinations refuses an enable that would write outside the repo. It
@@ -33,7 +38,7 @@ func CheckDestinations(opts Options) error {
 	if err := opts.normalize(); err != nil {
 		return err
 	}
-	storeRoot, _, _, err := resolveStore(&opts)
+	storeRoot, prefix, _, err := resolveStore(&opts)
 	if err != nil {
 		return err
 	}
@@ -41,7 +46,11 @@ func CheckDestinations(opts Options) error {
 	if err != nil {
 		return err
 	}
-	return checkInside(opts.RepoDir, opts.AllowOutside, enableDestinations(opts, inv)...)
+	destinations, err := enableDestinations(opts, inv, prefix)
+	if err != nil {
+		return err
+	}
+	return checkInside(opts.RepoDir, opts.AllowOutside, destinations...)
 }
 
 // removalPaths are the paths a disable changes: the folder that holds each

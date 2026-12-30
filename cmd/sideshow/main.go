@@ -80,6 +80,8 @@ Install options:
   --force                Write over a version already in the store (default: refuse)
   --no-permissions       Don't configure Claude Code read permissions
   --scope user|project   Where to add permissions (default: user)
+  --allow-outside <path> With --scope project, allow a write outside the project
+                         at this path (repeatable)
 
 Init options:
   --user <name>          Name agents should call you (default: from pack config)
@@ -645,7 +647,7 @@ var sha256DigestRE = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 
 func runInstall(args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: sideshow install <pack> --from <path> [--sha256 <digest>] [--yes] [--force] [--no-activate] [--no-permissions] [--scope user|project] [--allow-outside <path>]")
+		return fmt.Errorf("usage: sideshow install <pack> --from <path> [--sha256 <digest>] [--yes] [--force] [--no-activate] [--no-permissions] [--allow-outside <path>]... [--scope user|project]")
 	}
 
 	name := args[0]

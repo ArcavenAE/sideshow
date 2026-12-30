@@ -31,8 +31,8 @@ func runDeactivate(args []string) error {
 
 // The per-command usage strings, read by usage_drift_test.go.
 const (
-	activateUsage   = "usage: sideshow activate <pack> [--repo <path>] [--agent <name>] [--allow-outside <path>]"
-	deactivateUsage = "usage: sideshow deactivate <pack> [--repo <path>] [--allow-outside <path>]"
+	activateUsage   = "usage: sideshow activate <pack> [--repo <path>] [--agent <name>] [--allow-outside <path>]..."
+	deactivateUsage = "usage: sideshow deactivate <pack> [--repo <path>] [--allow-outside <path>]..."
 )
 
 // parseActivate and parseDeactivate are the parsers the two runners call,
