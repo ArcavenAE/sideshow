@@ -552,6 +552,9 @@ version = "2.0.0"
 	if strings.Replace(got, line, "", 1) != toml {
 		t.Fatalf("stamped company.toml differs by more than the version line:\n%s", got)
 	}
+	if !strings.HasPrefix(got, "# Written by hand. The build stamps the version.\n"+line) {
+		t.Errorf("version line is not just below the opening comment:\n%s", got)
+	}
 	if i, j := strings.Index(got, line), strings.Index(got, "[source]"); i > j {
 		t.Errorf("version line at %d is inside a table that starts at %d", i, j)
 	}
@@ -585,5 +588,103 @@ func TestLibrary_LeavesAWorktreeGitFileOutOfTheStore(t *testing.T) {
 
 	if _, err := os.Lstat(filepath.Join(versionDir(stampedVersion(t, lib)), ".git")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("installed version holds .git (lstat: %v)", err)
+	}
+}
+
+func TestLibrary_RefusesWhatItCannotInstallFaithfully(t *testing.T) {
+	symlink := func(t *testing.T, target, path string) {
+		t.Helper()
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name string
+		arm  func(t *testing.T, lib string)
+		want string
+	}{
+		{"company.toml is a link", func(t *testing.T, lib string) {
+			if err := os.Rename(filepath.Join(lib, "company.toml"), filepath.Join(lib, "real.toml")); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, "real.toml", filepath.Join(lib, "company.toml"))
+		}, "is not a regular file"},
+		{"a link that leaves through another link", func(t *testing.T, lib string) {
+			writeLibFile(t, filepath.Join(lib, "..", "outside.md"), "outside\n")
+			symlink(t, ".", filepath.Join(lib, "self"))
+			symlink(t, "self/../outside.md", filepath.Join(lib, "through.md"))
+		}, "leads out of the library"},
+		{"a named pipe", func(t *testing.T, lib string) {
+			if out, err := exec.Command("mkfifo", filepath.Join(lib, "pipe")).CombinedOutput(); err != nil {
+				t.Skipf("mkfifo: %v %s", err, out)
+			}
+		}, "is not a file, a directory or a symlink"},
+		{"an unknown pack kind", func(t *testing.T, lib string) {
+			writeLibFile(t, filepath.Join(lib, "pack.yaml"), "name: testlib\nkind: nonsense\n")
+		}, "unknown pack kind"},
+		{"a listed executable that is not one", func(t *testing.T, lib string) {
+			writeLibFile(t, filepath.Join(lib, "exec-manifest.txt"), "roles/builder.md\n")
+		}, "not executable"},
+		{"a checkout git cannot read", func(t *testing.T, lib string) {
+			commitAll(t, lib)
+			writeLibFile(t, filepath.Join(lib, ".git", "config"), "[broken\n")
+		}, "git rev-parse"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			freezeSafeHome(t)
+			lib := filepath.Join(t.TempDir(), "lib")
+			writeLibrary(t, lib, libTomlWithVersion)
+			c.arm(t, lib)
+			refused(t, lib, InstallOptions{Activate: true}, c.want)
+		})
+	}
+}
+
+func TestLibrary_RefusesANameThatIsNotAFolderName(t *testing.T) {
+	freezeSafeHome(t)
+	lib := plainLibrary(t, strings.Replace(libTomlWithVersion, `name = "testlib"`, `name = "a/b"`, 1))
+	err := Install("a/b", lib, InstallOptions{Activate: true})
+	if err == nil || !strings.Contains(err.Error(), "not a safe folder name") {
+		t.Errorf("install of a library named a/b: err = %v", err)
+	}
+}
+
+func TestLibrary_ReadsTheSourceRepoNotTheOneTheEnvironmentNames(t *testing.T) {
+	freezeSafeHome(t)
+	repo, lib := gitLibrary(t, libToml)
+	want := stampedVersion(t, repo)
+	other := plainLibrary(t, libToml)
+	commitAll(t, other)
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_WORK_TREE", other)
+
+	mustInstallLib(t, lib, InstallOptions{Activate: true})
+	if got := registryEntry(t).Version; got != want {
+		t.Errorf("version = %q, want %q from the source repo", got, want)
+	}
+}
+
+func TestLibrary_StampKeepsAByteOrderMarkAndLineEndings(t *testing.T) {
+	got, err := stampVersion([]byte("\ufeff# c\r\nname = \"testlib\"\r\n"), libVersion)
+	want := "\ufeff# c\r\nversion = \"" + libVersion + "\"\r\nname = \"testlib\"\r\n"
+	if err != nil || string(got) != want {
+		t.Errorf("stamped = %q (%v), want %q", got, err, want)
+	}
+}
+
+func TestLibrary_InstallsWithoutGitOnThePath(t *testing.T) {
+	freezeSafeHome(t)
+	lib := plainLibrary(t, libTomlWithVersion)
+	t.Setenv("PATH", t.TempDir())
+	mustInstallLib(t, lib, InstallOptions{Activate: true})
+}
+
+func TestLibrary_AFirstInstallActivatesEvenWithoutActivate(t *testing.T) {
+	freezeSafeHome(t)
+	mustInstallLib(t, plainLibrary(t, libTomlWithVersion), InstallOptions{})
+	current, err := os.Readlink(filepath.Join(PacksDir(), libName, "current"))
+	if err != nil || current != libVersion {
+		t.Errorf("current = %q (%v), want %q", current, err, libVersion)
 	}
 }
