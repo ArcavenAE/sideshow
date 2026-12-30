@@ -55,6 +55,21 @@ func wantMode(t *testing.T, repo project.Subrepo, rel string, want os.FileMode) 
 	}
 }
 
+func TestDistributeFile_OnlyTheOwnersExecBitOfTheSourceCounts(t *testing.T) {
+	for _, tc := range []struct{ source, want os.FileMode }{
+		{0o700, 0o755},
+		{0o600, 0o644},
+	} {
+		packRoot, manifest := modePack(t)
+		repo := filesRepo(t)
+		writeMode(t, filepath.Join(packRoot, "gather"), scriptBody, tc.source)
+
+		ToRepo(repo, manifest, defaultOpts(packRoot))
+
+		wantMode(t, repo, "bin/gather", tc.want)
+	}
+}
+
 // receiptsFor turns one run's results into the receipts the next run reads.
 func receiptsFor(result Result) map[string]string {
 	sums := map[string]string{}
@@ -125,4 +140,60 @@ func TestDistributeFile_UpdatedFileTakesTheSourceMode(t *testing.T) {
 	ToRepo(repo, manifest, opts)
 
 	wantMode(t, repo, "bin/gather", 0o755)
+}
+
+// Guard: passed before the mode correction existed.
+func TestDistributeFile_ModeIsLeftAloneOnFilesSideshowDoesNotOwn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body    string
+		receipt bool
+	}{
+		"user-edited": {body: scriptBody + "echo mine\n", receipt: true},
+		"no receipt":  {body: scriptBody},
+	} {
+		t.Run(name, func(t *testing.T) {
+			packRoot, manifest := modePack(t)
+			repo := filesRepo(t)
+			opts := defaultOpts(packRoot)
+			first := ToRepo(repo, manifest, opts)
+			if tc.receipt {
+				opts.PriorChecksums = receiptsFor(first)
+			}
+			writeMode(t, filepath.Join(repo.AbsPath, "bin/gather"), tc.body, 0o644)
+
+			ToRepo(repo, manifest, opts)
+
+			wantMode(t, repo, "bin/gather", 0o644)
+		})
+	}
+}
+
+func TestDistributeFile_DryRunWithChangedContentReportsTheModeAndLeavesIt(t *testing.T) {
+	packRoot, manifest := modePack(t)
+	repo := filesRepo(t)
+	writeMode(t, filepath.Join(packRoot, "gather"), scriptBody, 0o644)
+	opts := defaultOpts(packRoot)
+	opts.PriorChecksums = receiptsFor(ToRepo(repo, manifest, opts))
+	writeMode(t, filepath.Join(packRoot, "gather"), scriptBody+"echo more\n", 0o755)
+
+	opts.DryRun = true
+	result := ToRepo(repo, manifest, opts)
+
+	a := result.Actions[0]
+	if a.Status != "wrote" || !strings.Contains(a.Detail, "would correct mode") {
+		t.Errorf("status %q detail %q, want \"would correct mode\"", a.Status, a.Detail)
+	}
+	wantMode(t, repo, "bin/gather", 0o644)
+}
+
+func TestDistributeFile_ModeCorrectionChangesOnlyExecBits(t *testing.T) {
+	packRoot, manifest := modePack(t)
+	repo := filesRepo(t)
+	opts := defaultOpts(packRoot)
+	opts.PriorChecksums = receiptsFor(ToRepo(repo, manifest, opts))
+	writeMode(t, filepath.Join(repo.AbsPath, "bin/gather"), scriptBody, 0o600)
+
+	ToRepo(repo, manifest, opts)
+
+	wantMode(t, repo, "bin/gather", 0o700)
 }
