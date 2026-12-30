@@ -202,7 +202,10 @@ cd ~/work/myrepo && sideshow project init bmad
 # What `init` and `project init` write into a project stays inside it. If a
 # file or folder links to a place outside on purpose, or repos.yaml names a
 # repo folder outside the project, name that place. The refusal prints the
-# path to pass. A refused write exits 1.
+# path to pass. A refused write exits 1. In `init --scope project` the limit
+# for a file is its own repo: a repo file linked to a shared file in the
+# project root is refused without the flag. The flag does not apply to what
+# weave writes, and `project init` runs weave as its last step.
 sideshow project init bmad --allow-outside ~/dotfiles/CLAUDE.md
 
 # Stop serving a repo's custom skills (throwaway checkout, wrong-dir

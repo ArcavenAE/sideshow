@@ -47,9 +47,10 @@ Usage:
                                           Apply consumer-repo convention to cwd and
                                           register it as a custom-skills source.
                                           What init and project init write into a
-                                          project stays inside it; --allow-outside names
-                                          a path outside that may be written. A refused
-                                          write exits 1.
+                                          project stays inside it (in init --scope
+                                          project, a repo's file stays inside that repo);
+                                          --allow-outside names a path outside that may
+                                          be written. A refused write exits 1.
   sideshow project unregister <pack> [--repo <path>]
                                           Remove a repo from the custom-skills source
                                           registry (next sync withdraws its skills)
@@ -251,13 +252,14 @@ func runInit(args []string) error {
 	var allowOutside []string
 
 	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--allow-outside":
-			if i+1 >= len(args) || args[i+1] == "" {
-				return errors.New("--allow-outside needs a path")
+		if v, next, ok, err := allowOutsideArg(args, i); ok {
+			if err != nil {
+				return err
 			}
-			i++
-			allowOutside = append(allowOutside, args[i])
+			allowOutside, i = append(allowOutside, v), next
+			continue
+		}
+		switch args[i] {
 		case "--user":
 			if i+1 < len(args) {
 				userName = args[i+1]
@@ -576,12 +578,36 @@ func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool, a
 	return refusedError(refused + len(refusedRepos))
 }
 
+// allowOutsideArg reads --allow-outside at args[i], in either form. ok is
+// false when args[i] is some other argument; next is the last index used. A
+// value starting with "-" is refused, so a forgotten path cannot swallow the
+// flag that follows it.
+func allowOutsideArg(args []string, i int) (value string, next int, ok bool, err error) {
+	const flag = "--allow-outside"
+	next = i
+	switch {
+	case args[i] == flag:
+		if i+1 < len(args) {
+			next = i + 1
+			value = args[next]
+		}
+	case strings.HasPrefix(args[i], flag+"="):
+		value = strings.TrimPrefix(args[i], flag+"=")
+	default:
+		return "", i, false, nil
+	}
+	if value == "" || strings.HasPrefix(value, "-") {
+		err = errors.New(flag + ` needs a path; write a path that really starts with "-" as ./-name`)
+	}
+	return value, next, true, err
+}
+
 // repoFolderError words a refusal for a whole repo folder.
 func repoFolderError(relPath string, err error) error {
 	var outside *repopath.OutsideError
 	if errors.As(err, &outside) {
 		return fmt.Errorf("repo folder %s resolves to %s, outside the project; nothing written in it. To allow: --allow-outside %s",
-			relPath, outside.Resolved, outside.Resolved)
+			relPath, outside.Resolved, repopath.Quote(outside.Resolved))
 	}
 	return err
 }
@@ -938,6 +964,13 @@ func runProjectInitForPack(args []string) error {
 	var allowOutside []string
 	for i := 1; i < len(args); i++ {
 		a := args[i]
+		if v, next, ok, err := allowOutsideArg(args, i); ok {
+			if err != nil {
+				return err
+			}
+			allowOutside, i = append(allowOutside, v), next
+			continue
+		}
 		switch {
 		case a == "--dry-run" || a == "-n":
 			dryRun = true
@@ -949,18 +982,6 @@ func runProjectInitForPack(args []string) error {
 			userName = args[i]
 		case strings.HasPrefix(a, "--user-name="):
 			userName = strings.TrimPrefix(a, "--user-name=")
-		case a == "--allow-outside":
-			if i+1 >= len(args) || args[i+1] == "" {
-				return errors.New("--allow-outside needs a path")
-			}
-			i++
-			allowOutside = append(allowOutside, args[i])
-		case strings.HasPrefix(a, "--allow-outside="):
-			v := strings.TrimPrefix(a, "--allow-outside=")
-			if v == "" {
-				return errors.New("--allow-outside needs a path")
-			}
-			allowOutside = append(allowOutside, v)
 		}
 	}
 

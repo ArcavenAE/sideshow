@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -18,7 +19,18 @@ type OutsideError struct {
 
 func (e *OutsideError) Error() string {
 	return fmt.Sprintf("%s resolves to %s, outside the repo; nothing written. To allow: --allow-outside %s",
-		e.Rel, e.Resolved, e.Resolved)
+		e.Rel, e.Resolved, Quote(e.Resolved))
+}
+
+var plainPath = regexp.MustCompile(`^[A-Za-z0-9_./,:@%+=-]+$`)
+
+// Quote writes path so it can be pasted into a POSIX shell. A path of plain
+// characters is returned as it stands.
+func Quote(path string) string {
+	if plainPath.MatchString(path) {
+		return path
+	}
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
 }
 
 // MissingTargetError reports a path that is, or is under, a symlink that
