@@ -78,6 +78,12 @@ func TestAdoptRefusesLinkedHarnessBeforeSuppressing(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(repo, ".claude", "settings.local.json")); !os.IsNotExist(err) {
 		t.Errorf("suppression file exists after a refused adopt (lstat: %v)", err)
 	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Errorf("outside folder holds %v (%v), want nothing", entries, err)
+	}
+	if _, err := os.Lstat(opts.LedgerPath); !os.IsNotExist(err) {
+		t.Errorf("a ledger was written by a refused adopt (lstat: %v)", err)
+	}
 }
 
 func TestMigrateRefusesBeforeAnyWrite(t *testing.T) {

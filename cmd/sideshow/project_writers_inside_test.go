@@ -93,9 +93,38 @@ func TestProjectWriteCommandsTakeAllowOutside(t *testing.T) {
 		})
 	}
 	t.Run("adopt", func(t *testing.T) {
-		err := runAdopt(append(args, "--repo", t.TempDir()))
-		if err == nil || strings.Contains(err.Error(), "unknown flag") {
-			t.Errorf("adopt: err = %v; want the flag accepted", err)
+		got, err := parseAdoptArgs(args)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		if a, m := strings.Join(got.opts.AllowOutside, ","), strings.Join(got.mig.AllowOutside, ","); a != want || m != want {
+			t.Errorf("AllowOutside = %q for adopt and %q for migrate, want %q for both", a, m, want)
 		}
 	})
+}
+
+func TestInstallScopeProjectRefusesASettingsLinkThatPointsAtNothing(t *testing.T) {
+	t.Setenv("SIDESHOW_HOME", t.TempDir())
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "pack.yaml"), []byte("name: demo\nversion: 1.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	target := filepath.Join(t.TempDir(), "absent.json")
+	if err := os.Mkdir(filepath.Join(project, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(project, ".claude", "settings.local.json")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(project)
+
+	err := runInstall([]string{"demo", "--from", src, "--scope", "project", "--yes"})
+	var missing *repopath.MissingTargetError
+	if !errors.As(err, &missing) {
+		t.Errorf("err = %v, want a refusal of a link that points at nothing", err)
+	}
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Errorf("the missing target was created (lstat: %v)", err)
+	}
 }

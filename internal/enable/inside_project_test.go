@@ -84,10 +84,21 @@ func TestEnableRefusalWritesNothing(t *testing.T) {
 }
 
 func TestDisableStaysInsideTheProject(t *testing.T) {
-	for _, rel := range []string{".claude/skills", ".claude/settings.local.json"} {
-		t.Run(rel, func(t *testing.T) {
+	for _, c := range []struct {
+		scope bindings.RepoScope
+		rel   string
+	}{
+		{bindings.ScopeLocal, ".claude/skills"},
+		{bindings.ScopeLocal, ".claude/settings.local.json"},
+		{bindings.ScopeProject, ".claude/skills"},
+		{bindings.ScopeProject, ".claude/agents"},
+		{bindings.ScopeProject, ".claude/settings.json"},
+	} {
+		rel := c.rel
+		t.Run(string(c.scope)+" "+rel, func(t *testing.T) {
 			repo, store := writeRepo(t), writeStore(t)
 			opts := baseOpts(t, repo, store)
+			opts.Scope = c.scope
 			if err := Enable(opts); err != nil {
 				t.Fatal(err)
 			}
@@ -157,5 +168,78 @@ func TestActivateRefusesLinkedSettings(t *testing.T) {
 	unchanged(t, "outside folder", outside, before)
 	if err := Deactivate(allowed); err != nil {
 		t.Fatalf("deactivate with the file allowed: %v", err)
+	}
+}
+
+func TestEnableAndDisableRefuseALinkedPluginsFolder(t *testing.T) {
+	t.Run("enable", func(t *testing.T) {
+		repo, store := writeRepo(t), writeStore(t)
+		outside := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(repo, "plugins")); err != nil {
+			t.Fatal(err)
+		}
+		opts := baseOpts(t, repo, store)
+		before := snapshot(t, repo)
+
+		refusedOutside(t, Enable(opts))
+		unchanged(t, "repo", repo, before)
+		unchanged(t, "outside folder", outside, map[string]string{})
+		noLedger(t, opts)
+	})
+	t.Run("disable", func(t *testing.T) {
+		repo, store := writeRepo(t), writeStore(t)
+		opts := baseOpts(t, repo, store)
+		if err := Enable(opts); err != nil {
+			t.Fatal(err)
+		}
+		outside := moveOutside(t, repo, "plugins")
+		before, beforeOutside := snapshot(t, repo), snapshot(t, outside)
+
+		refusedOutside(t, Disable(opts))
+		unchanged(t, "repo", repo, before)
+		unchanged(t, "outside folder", outside, beforeOutside)
+
+		opts.AllowOutside = []string{outside}
+		if err := Disable(opts); err != nil {
+			t.Fatalf("disable with the folder allowed: %v", err)
+		}
+	})
+}
+
+func TestEnableRefusesASettingsLinkThatPointsAtNothing(t *testing.T) {
+	repo, store := writeRepo(t), writeStore(t)
+	settings := filepath.Join(repo, ".claude", "settings.local.json")
+	if err := os.Rename(settings, filepath.Join(t.TempDir(), "kept.json")); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "absent.json")
+	if err := os.Symlink(target, settings); err != nil {
+		t.Fatal(err)
+	}
+	opts := baseOpts(t, repo, store)
+	opts.AllowOutside = []string{filepath.Dir(target)}
+
+	var missing *repopath.MissingTargetError
+	if err := Enable(opts); !errors.As(err, &missing) {
+		t.Errorf("err = %v, want a refusal of a link that points at nothing", err)
+	}
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Errorf("the missing target was created (lstat: %v)", err)
+	}
+	noLedger(t, opts)
+}
+
+func TestOneAllowedFolderCoversTheWholeHarnessFolder(t *testing.T) {
+	repo, store := writeRepo(t), writeStore(t)
+	outside := moveOutside(t, repo, ".claude")
+	opts := baseOpts(t, repo, store)
+	before := snapshot(t, outside)
+
+	refusedOutside(t, Enable(opts))
+	unchanged(t, "outside folder", outside, before)
+
+	opts.AllowOutside = []string{outside}
+	if err := Enable(opts); err != nil {
+		t.Fatalf("enable with the folder allowed: %v", err)
 	}
 }
