@@ -33,12 +33,14 @@ const PredicateType = "https://arcaven.com/sideshow/install-meta"
 const LegacyPredicateType = "https://arcaven.com/sideshow/install-meta/v0.1.0"
 
 const (
-	// AttestIdentityRegexp pins the signer of the attestation: the build or
-	// the re-attest workflow of sideshow-packs, run from main.
-	AttestIdentityRegexp = `^https://github\.com/ArcavenAE/sideshow-packs/\.github/workflows/(build-pack|reattest-release)\.yml@refs/heads/main$`
-	// BlobIdentityRegexp pins the signer of the tarball: the build workflow,
-	// from main or from a pack-version tag such as bmad-v6.12.4-r3.
-	BlobIdentityRegexp = `^https://github\.com/ArcavenAE/sideshow-packs/\.github/workflows/build-pack\.yml@refs/(heads/main|tags/[a-z0-9][a-z0-9-]*-v[0-9][^/]*)$`
+	// AttestIdentityRegexp pins the signer of the attestation: a build
+	// workflow (build-pack or release-pack) or the re-attest workflow of
+	// sideshow-packs, run from main.
+	AttestIdentityRegexp = `^https://github\.com/ArcavenAE/sideshow-packs/\.github/workflows/(build-pack|release-pack|reattest-release)\.yml@refs/heads/main$`
+	// BlobIdentityRegexp pins the signer of the tarball: the build-pack
+	// workflow, from main or from a pack-version tag such as bmad-v6.12.4-r3,
+	// or the release-pack workflow, from main only.
+	BlobIdentityRegexp = `^https://github\.com/ArcavenAE/sideshow-packs/\.github/workflows/(build-pack\.yml@refs/(heads/main|tags/[a-z0-9][a-z0-9-]*-v[0-9][^/]*)|release-pack\.yml@refs/heads/main)$`
 	certOIDCIssuer     = "https://token.actions.githubusercontent.com"
 
 	// maxExtractBytes caps the bytes written while extracting one tarball.

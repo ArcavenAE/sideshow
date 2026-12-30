@@ -508,6 +508,8 @@ const (
 	sanOtherRepo = "https://github.com/ArcavenAE/sideshow/.github/workflows/build-pack.yml"
 	sanForkOwner = "https://github.com/someone/sideshow-packs/.github/workflows/build-pack.yml"
 	sanRelease   = "https://github.com/ArcavenAE/sideshow-packs/.github/workflows/release-pack.yml"
+
+	sanForkRelease = "https://github.com/someone/sideshow-packs/.github/workflows/release-pack.yml"
 )
 
 func TestIdentityPins(t *testing.T) {
@@ -545,6 +547,9 @@ func TestIdentityPins(t *testing.T) {
 		{"a fork owner on main", sanForkOwner + "@refs/heads/main", false, false},
 		{"an unanchored suffix on the SAN", sanBuild + "@refs/heads/main/../x", false, false},
 		{"a prefix before the SAN", "x" + sanBuild + "@refs/heads/main", false, false},
+		{"an unanchored suffix on the release-pack SAN", sanRelease + "@refs/heads/main/../x", false, false},
+		{"a prefix before the release-pack SAN", "x" + sanRelease + "@refs/heads/main", false, false},
+		{"release-pack in a fork on main", sanForkRelease + "@refs/heads/main", false, false},
 	}
 	attest := regexp.MustCompile(AttestIdentityRegexp)
 	blob := regexp.MustCompile(BlobIdentityRegexp)
