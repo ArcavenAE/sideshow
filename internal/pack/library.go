@@ -29,6 +29,10 @@ var (
 	libraryVersionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 )
 
+// freezeTop takes the write bits off a published version folder. A test makes
+// it fail.
+var freezeTop = func(dir string) error { return os.Chmod(dir, 0o555) }
+
 // installLibrary installs the library at source. The version folder appears
 // only complete: the copy is built in a dot-named folder beside it, which
 // readers skip, and renamed into place. A folder left by a failure is never
@@ -380,7 +384,7 @@ func publishLibrary(partial, dest string) error {
 	if err := os.Rename(partial, dest); err != nil {
 		return err
 	}
-	if err := os.Chmod(dest, 0o555); err != nil {
+	if err := freezeTop(dest); err != nil {
 		return fmt.Errorf("freeze %s: %w", dest, err)
 	}
 	return nil

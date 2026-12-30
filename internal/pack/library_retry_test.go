@@ -1,0 +1,278 @@
+package pack
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ArcavenAE/sideshow/internal/treehash"
+)
+
+const (
+	nextVersion = "2026-11-02-1111111"
+	roleFile    = "roles/builder.md"
+)
+
+func versionedLibrary(t *testing.T, version string) string {
+	t.Helper()
+	return plainLibrary(t, strings.Replace(libTomlWithVersion, libVersion, version, 1))
+}
+
+func currentVersion(t *testing.T) string {
+	t.Helper()
+	current, err := os.Readlink(filepath.Join(PacksDir(), libName, "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return current
+}
+
+// finished asserts that version is in the store, frozen, recorded with its own
+// hash and current.
+func finished(t *testing.T, version string) {
+	t.Helper()
+	want, err := treehash.Hash(versionDir(version))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := registryEntry(t)
+	if entry.TreeSHA256[version] != want || entry.Version != version || currentVersion(t) != version {
+		t.Errorf("entry = %+v, current = %q; want %s recorded with %s and current", entry, currentVersion(t), version, want)
+	}
+	if info, err := os.Stat(versionDir(version)); err != nil || info.Mode().Perm()&0o222 != 0 {
+		t.Errorf("version folder is not frozen (%v)", err)
+	}
+}
+
+func failedInstall(t *testing.T, src string, wants ...string) {
+	t.Helper()
+	out, err := installLib(t, src, InstallOptions{Activate: true})
+	if err == nil {
+		t.Fatal("install succeeded; want the injected failure")
+	}
+	for _, want := range wants {
+		if !strings.Contains(out+err.Error(), want) {
+			t.Errorf("output and error lack %q:\n%s\n%v", want, out, err)
+		}
+	}
+	if strings.Contains(err.Error(), ".partial") {
+		t.Errorf("error names a .partial folder after the rename: %v", err)
+	}
+}
+
+func TestLibrary_AFailedLastFreezeIsFinishedByARetry(t *testing.T) {
+	freezeSafeHome(t)
+	src := versionedLibrary(t, libVersion)
+	real := freezeTop
+	t.Cleanup(func() { freezeTop = real })
+	freezeTop = func(string) error { return errors.New("no chmod") }
+	failedInstall(t, src, versionDir(libVersion), "current did not move")
+
+	freezeTop = real
+	mustInstallLib(t, src, InstallOptions{Activate: true})
+	finished(t, libVersion)
+}
+
+func TestLibrary_AFailedActivationIsFinishedByARetry(t *testing.T) {
+	freezeSafeHome(t)
+	current := filepath.Join(PacksDir(), libName, "current")
+	writeLibFile(t, filepath.Join(current, "in-the-way"), "x")
+	src := versionedLibrary(t, libVersion)
+	failedInstall(t, src, versionDir(libVersion), "current did not move", "Tree hash: ")
+
+	if err := os.Rename(current, filepath.Join(t.TempDir(), "aside")); err != nil {
+		t.Fatal(err)
+	}
+	mustInstallLib(t, src, InstallOptions{Activate: true})
+	finished(t, libVersion)
+}
+
+func TestLibrary_AFailedRegistryWriteIsFinishedByARetry(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the write bit")
+	}
+	for name, retry := range map[string]InstallOptions{"activate": {Activate: true}, "no-activate": {}} {
+		t.Run(name, func(t *testing.T) {
+			freezeSafeHome(t)
+			mustInstallLib(t, versionedLibrary(t, libVersion), InstallOptions{Activate: true})
+			src := versionedLibrary(t, nextVersion)
+			if err := os.Chmod(SideshowDir(), 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(SideshowDir(), 0o755) })
+			failedInstall(t, src, versionDir(nextVersion), "current moved", "Tree hash: ")
+
+			if err := os.Chmod(SideshowDir(), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			mustInstallLib(t, src, retry)
+			finished(t, nextVersion)
+		})
+	}
+}
+
+func TestLibrary_ARetryFromAChangedSourceChangesNothing(t *testing.T) {
+	freezeSafeHome(t)
+	current := filepath.Join(PacksDir(), libName, "current")
+	writeLibFile(t, filepath.Join(current, "in-the-way"), "x")
+	src := versionedLibrary(t, libVersion)
+	failedInstall(t, src)
+	if err := os.Rename(current, filepath.Join(t.TempDir(), "aside")); err != nil {
+		t.Fatal(err)
+	}
+
+	writeLibFile(t, filepath.Join(src, roleFile), "changed\n")
+	_, err := installLib(t, src, InstallOptions{Activate: true})
+	if !errors.Is(err, ErrVersionInstalled) || !strings.Contains(err.Error(), "differs from the source") {
+		t.Errorf("err = %v, want a refusal that the stored folder differs from the source", err)
+	}
+	if _, err := os.Lstat(current); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("current was made by a refused retry (%v)", err)
+	}
+	if reg, err := LoadRegistry(); err != nil || len(reg.Packs) != 0 {
+		t.Errorf("registry = %+v (%v), want it unchanged", reg, err)
+	}
+	if got := readFileString(t, filepath.Join(versionDir(libVersion), roleFile)); got != "build things\n" {
+		t.Errorf("stored role = %q, want it unchanged", got)
+	}
+}
+
+func TestLibrary_NotesACurrentVersionWithNoRecordedHash(t *testing.T) {
+	freezeSafeHome(t)
+	mustInstallLib(t, versionedLibrary(t, libVersion), InstallOptions{Activate: true})
+	// The registry no longer knows the library; the store and current remain.
+	if err := os.Rename(RegistryPath(), RegistryPath()+".aside"); err != nil {
+		t.Fatal(err)
+	}
+	out := mustInstallLib(t, versionedLibrary(t, nextVersion), InstallOptions{})
+
+	if !strings.Contains(out, "current points at "+libVersion+", which has no recorded tree hash") {
+		t.Errorf("output does not name the version with no recorded hash:\n%s", out)
+	}
+	if got := registryEntry(t); got.Version != libVersion || got.TreeSHA256[libVersion] != "" {
+		t.Errorf("entry = %+v, want current %s and no hash recorded for it", got, libVersion)
+	}
+}
+
+// gitCase commits a library, arms a state git status calls clean, and expects
+// a refusal naming the file.
+func gitCase(t *testing.T, want string, before, after func(t *testing.T, repo, lib string)) {
+	t.Helper()
+	freezeSafeHome(t)
+	repo, lib := gitLibrary(t, libToml)
+	if before != nil {
+		before(t, repo, lib)
+		commitAll(t, repo)
+	}
+	after(t, repo, lib)
+	if out := fixtureGit(t, repo, "status", "--porcelain"); out != "" {
+		t.Logf("git status already reports this here:\n%s", out)
+	}
+	refused(t, lib, InstallOptions{Activate: true}, want)
+}
+
+func TestLibrary_RefusesAFolderThatIsNotWhatHeadHolds(t *testing.T) {
+	edit := func(t *testing.T, lib string) { writeLibFile(t, filepath.Join(lib, roleFile), "edited\n") }
+	t.Run("skip-worktree", func(t *testing.T) {
+		gitCase(t, "skip-worktree", nil, func(t *testing.T, repo, lib string) {
+			fixtureGit(t, repo, "update-index", "--skip-worktree", "company/"+roleFile)
+			edit(t, lib)
+		})
+	})
+	t.Run("assume-unchanged", func(t *testing.T) {
+		gitCase(t, "assume-unchanged", nil, func(t *testing.T, repo, lib string) {
+			fixtureGit(t, repo, "update-index", "--assume-unchanged", "company/"+roleFile)
+			edit(t, lib)
+		})
+	})
+	t.Run("submodule", func(t *testing.T) {
+		gitCase(t, "submodule", nil, func(t *testing.T, repo, lib string) {
+			head := fixtureGit(t, repo, "rev-parse", "HEAD")
+			fixtureGit(t, repo, "update-index", "--add", "--cacheinfo", "160000,"+head+",company/sub")
+			fixtureGit(t, repo, "commit", "-q", "-m", "gitlink")
+			if err := os.Mkdir(filepath.Join(lib, "sub"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+	t.Run("link checked out as a file", func(t *testing.T) {
+		gitCase(t, "is a symlink in git", func(t *testing.T, _, lib string) {
+			if err := os.Symlink("builder.md", filepath.Join(lib, "roles", "alias.md")); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, repo, lib string) {
+			fixtureGit(t, repo, "config", "core.symlinks", "false")
+			alias := filepath.Join(lib, "roles", "alias.md")
+			if err := os.Rename(alias, filepath.Join(t.TempDir(), "alias")); err != nil {
+				t.Fatal(err)
+			}
+			writeLibFile(t, alias, "builder.md")
+		})
+	})
+	t.Run("executable bit git does not see", func(t *testing.T) {
+		gitCase(t, "executable bit", nil, func(t *testing.T, repo, lib string) {
+			fixtureGit(t, repo, "config", "core.fileMode", "false")
+			if err := os.Chmod(filepath.Join(lib, roleFile), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+	t.Run("name differing in case", func(t *testing.T) {
+		gitCase(t, "uilder.md", nil, func(t *testing.T, _, lib string) {
+			if err := os.Rename(filepath.Join(lib, roleFile), filepath.Join(lib, "roles", "Builder.md")); err != nil {
+				t.Fatal(err)
+			}
+		})
+	})
+}
+
+func TestLibrary_ReadsTheVersionWithSignaturesShownInLogs(t *testing.T) {
+	freezeSafeHome(t)
+	key := filepath.Join(t.TempDir(), "fixture-key")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key).CombinedOutput(); err != nil {
+		t.Skipf("ssh-keygen: %v %s", err, out)
+	}
+	repo, lib := gitLibrary(t, libToml)
+	for k, v := range map[string]string{"gpg.format": "ssh", "user.signingkey": key, "log.showSignature": "true"} {
+		fixtureGit(t, repo, "config", k, v)
+	}
+	writeLibFile(t, filepath.Join(lib, "roles", "more.md"), "more\n")
+	fixtureGit(t, repo, "add", "-A")
+	fixtureGit(t, repo, "commit", "-q", "-S", "-m", "signed fixture")
+	want := fixtureGit(t, repo, "log", "--no-show-signature", "-1", "--format=%cs") + "-" + fixtureGit(t, repo, "rev-parse", "HEAD")[:7]
+
+	mustInstallLib(t, lib, InstallOptions{Activate: true})
+	if got := registryEntry(t).Version; got != want {
+		t.Errorf("version = %q, want %q", got, want)
+	}
+}
+
+func TestLibrary_RefusesAGitFileThatPointsNowhere(t *testing.T) {
+	freezeSafeHome(t)
+	lib := versionedLibrary(t, libVersion)
+	writeLibFile(t, filepath.Join(lib, ".git"), "gitdir: "+filepath.Join(t.TempDir(), "gone")+"\n")
+	refused(t, lib, InstallOptions{Activate: true}, "not a git repository")
+}
+
+func TestLibrary_AnOrdinaryInstallKeepsTheRecordedHashes(t *testing.T) {
+	freezeSafeHome(t)
+	mustInstallLib(t, versionedLibrary(t, libVersion), InstallOptions{Activate: true})
+	want := registryEntry(t).TreeSHA256[libVersion]
+	pack := t.TempDir()
+	writeLibFile(t, filepath.Join(pack, "pack.yaml"), "name: testlib\nversion: 9.9.9\n")
+	mustInstallLib(t, pack, InstallOptions{Activate: true})
+
+	if got := registryEntry(t).TreeSHA256[libVersion]; got != want {
+		t.Errorf("tree hash after an ordinary install = %q, want %q", got, want)
+	}
+}
+
+func TestValidateShape_NamesTheLibraryForm(t *testing.T) {
+	err := ValidateShape(t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "company.toml") {
+		t.Errorf("err = %v, want it to name company.toml", err)
+	}
+}
