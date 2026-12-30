@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/ArcavenAE/sideshow/internal/bindings"
+	"github.com/ArcavenAE/sideshow/internal/ledger"
 	"github.com/ArcavenAE/sideshow/internal/repopath"
 )
 
@@ -241,5 +242,91 @@ func TestOneAllowedFolderCoversTheWholeHarnessFolder(t *testing.T) {
 	opts.AllowOutside = []string{outside}
 	if err := Enable(opts); err != nil {
 		t.Fatalf("enable with the folder allowed: %v", err)
+	}
+}
+
+// linkFolder leaves a link at repo/rel to an empty folder outside the repo.
+func linkFolder(t *testing.T, repo, rel string) string {
+	t.Helper()
+	outside, path := t.TempDir(), filepath.Join(repo, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); err == nil {
+		if err := os.Rename(path, filepath.Join(t.TempDir(), "aside")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, path); err != nil {
+		t.Fatal(err)
+	}
+	return outside
+}
+
+func storeFile(t *testing.T, store, rel string) {
+	t.Helper()
+	path := filepath.Join(store, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("---\nname: x\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestEnableChecksTheNamesItWritesUnder(t *testing.T) {
+	repo, store := writeRepo(t), writeStore(t)
+	storeFile(t, store, "agents/orchestrator/planner.md")
+	outside := linkFolder(t, repo, ".claude/agents/vsdd-orchestrator")
+	opts := baseOpts(t, repo, store)
+	refusedOutside(t, Enable(opts))
+	noLedger(t, opts)
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Errorf("outside folder holds %v (%v), want nothing", entries, err)
+	}
+}
+
+func TestEnableIgnoresANameItDoesNotWrite(t *testing.T) {
+	repo, store := writeRepo(t), writeStore(t)
+	storeFile(t, store, "agents/orchestrator/planner.md")
+	linkFolder(t, repo, ".claude/agents/orchestrator")
+	if err := Enable(baseOpts(t, repo, store)); err != nil {
+		t.Fatalf("enable refused for a folder it does not write: %v", err)
+	}
+}
+
+func TestEnableChecksTheReplacementSkillFolder(t *testing.T) {
+	repo, store := writeRepo(t), writeStore(t)
+	if err := os.Rename(filepath.Join(store, "skills", "jira"), filepath.Join(t.TempDir(), "aside")); err != nil {
+		t.Fatal(err)
+	}
+	storeFile(t, store, "skills/activate/SKILL.md")
+	linkFolder(t, repo, ".claude/skills")
+	opts := baseOpts(t, repo, store)
+	refusedOutside(t, Enable(opts))
+	noLedger(t, opts)
+}
+
+func TestDisableRetiresTheRowWhenTheRepoIsGone(t *testing.T) {
+	repo, store := writeRepo(t), writeStore(t)
+	opts := baseOpts(t, repo, store)
+	if err := Enable(opts); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(repo, filepath.Join(t.TempDir(), "aside")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Disable(opts); err != nil {
+		t.Fatalf("disable with the repo folder gone: %v", err)
+	}
+	led, err := ledger.Load(opts.LedgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := led.RepoRow(repo, opts.Pack); row != nil {
+		t.Errorf("row still present: %+v", row)
+	}
+	if _, err := os.Lstat(repo); !os.IsNotExist(err) {
+		t.Errorf("the repo folder was made again (%v)", err)
 	}
 }

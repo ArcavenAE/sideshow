@@ -136,3 +136,28 @@ func TestAdoptProjectScopeRefusesLinkedLocalSettings(t *testing.T) {
 		t.Errorf("a ledger was written by a refused adopt (lstat: %v)", err)
 	}
 }
+
+func TestAdoptChecksTheNamesItWritesUnder(t *testing.T) {
+	opts, repo, _ := fixture(t, "project")
+	agent := filepath.Join(opts.StoreRoot, "agents", "orchestrator", "planner.md")
+	if err := os.MkdirAll(filepath.Dir(agent), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agent, []byte("---\nname: planner\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, ".claude", "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(repo, ".claude", "agents", "vsdd-orchestrator")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Adopt(opts)
+	refusedOutside(t, err)
+	if strings.Contains(err.Error(), "rolled back") {
+		t.Errorf("refused only after writing: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(repo, ".claude", "settings.local.json")); !os.IsNotExist(err) {
+		t.Errorf("suppression file exists after a refused adopt (lstat: %v)", err)
+	}
+}

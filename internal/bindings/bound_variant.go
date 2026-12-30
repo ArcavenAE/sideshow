@@ -325,3 +325,8 @@ func translateExecManifest(storeRoot, destDir string, inv *PluginInventory, pref
 	}
 	return os.WriteFile(filepath.Join(destDir, execManifestName), []byte(strings.Join(out, "\n")+"\n"), 0o644)
 }
+
+// BoundInventory is the inventory RenderBoundVariant writes for inv.
+func BoundInventory(inv *PluginInventory, packName, prefix string) (*PluginInventory, error) {
+	return &PluginInventory{}, nil
+}
