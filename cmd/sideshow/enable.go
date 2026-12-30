@@ -32,8 +32,8 @@ func runDisable(args []string) error {
 // The per-command usage strings. usage_drift_test.go reads them to check
 // the top-level help lines and the parsers against them.
 const (
-	enableUsage  = "usage: sideshow enable <pack>[@<version>] [--repo <path>] [--scope local|project] [--override-stale-lock]"
-	disableUsage = "usage: sideshow disable <pack> [--repo <path>] [--override-stale-lock]"
+	enableUsage  = "usage: sideshow enable <pack>[@<version>] [--repo <path>] [--scope local|project] [--override-stale-lock] [--allow-outside <path>]"
+	disableUsage = "usage: sideshow disable <pack> [--repo <path>] [--override-stale-lock] [--allow-outside <path>]"
 )
 
 // parseEnableArgs and parseDisableArgs are the parsers the two runners call.
@@ -55,6 +55,13 @@ func parseVerbArgs(verb string, args []string) (*enable.Options, error) {
 	}
 	opts := &enable.Options{Pack: packName, Version: version, RepoDir: repoDir}
 	for i := 1; i < len(args); i++ {
+		if v, next, ok, err := allowOutsideArg(args, i); ok {
+			if err != nil {
+				return nil, err
+			}
+			opts.AllowOutside, i = append(opts.AllowOutside, v), next
+			continue
+		}
 		switch args[i] {
 		case "--repo":
 			if i+1 >= len(args) {

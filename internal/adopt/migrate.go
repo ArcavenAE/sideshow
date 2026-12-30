@@ -12,6 +12,7 @@ import (
 	"github.com/ArcavenAE/sideshow/internal/foreign"
 	"github.com/ArcavenAE/sideshow/internal/ledger"
 	"github.com/ArcavenAE/sideshow/internal/preserve"
+	"github.com/ArcavenAE/sideshow/internal/repopath"
 )
 
 // MigrateUserScope moves a machine-wide (user-scope) enable of the
@@ -169,6 +170,14 @@ func MigrateUserScope(opts MigrateOptions) (*MigrationOutcome, error) {
 			}
 			if protected, component, reason := preserve.IsProtected(path); protected {
 				out.Blockers = append(out.Blockers, fmt.Sprintf("%s sits under protected state (%s: %s); sideshow does not write settings there", path, component, reason))
+				continue
+			}
+			if _, err := repopath.Resolve(cand.dir, path, opts.AllowOutside); err != nil {
+				verb := ""
+				if opts.DryRun {
+					verb = "would refuse: "
+				}
+				out.Blockers = append(out.Blockers, fmt.Sprintf("%s%s: %v", verb, cand.dir, err))
 				continue
 			}
 			plan.SettingsPath = path

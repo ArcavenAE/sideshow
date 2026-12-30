@@ -104,6 +104,11 @@ func Enable(opts Options) error {
 		return err
 	}
 
+	// Before anything is written, in the repo or the store.
+	if err := checkInside(opts.RepoDir, opts.AllowOutside, enableDestinations(opts, inv)...); err != nil {
+		return err
+	}
+
 	// Preflight: refuse on any ERROR; soft factory signals pass only
 	// under the explicit override.
 	report, err := coexistcheck.Run(coexistcheck.Options{
@@ -308,6 +313,11 @@ func Disable(opts Options) error {
 	}
 
 	settings := settingsFile(opts.RepoDir, bindings.RepoScope(row.SettingsScope))
+	// Every path is checked before the first removal, so a refused disable
+	// keeps its row and a later one can be given --allow-outside.
+	if err := checkInside(opts.RepoDir, opts.AllowOutside, removalPaths(opts.RepoDir, settings, arts)...); err != nil {
+		return err
+	}
 	// The hook chain is removed before the env shim, so a settings file
 	// the shim removal would refuse must be refused before either runs.
 	if err := bindings.PreflightSettingsShape(settings); err != nil {
