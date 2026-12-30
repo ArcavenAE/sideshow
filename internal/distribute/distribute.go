@@ -921,12 +921,22 @@ func distributeFile(repoRoot string, file FileArtifact, opts Options) Action {
 		return action
 	}
 
-	sourceData, err := os.ReadFile(filepath.Join(opts.PackRoot, file.Source))
+	sourcePath := filepath.Join(opts.PackRoot, file.Source)
+	sourceData, err := os.ReadFile(sourcePath)
 	if err != nil {
 		action.Status = "error"
 		action.Detail = fmt.Sprintf("read source: %v", err)
 		return action
 	}
+	sourceInfo, err := os.Stat(sourcePath)
+	if err != nil {
+		action.Status = "error"
+		action.Detail = fmt.Sprintf("stat source: %v", err)
+		return action
+	}
+	// Only the owner's execute bit of the source counts: the store freezes
+	// packs read-only, so the other bits say nothing about the file placed.
+	executable := sourceInfo.Mode()&0o100 != 0
 
 	sourceSum := sha256hex(sourceData)
 	action.Artifact = pack.DistributedArtifact{
@@ -936,6 +946,15 @@ func distributeFile(repoRoot string, file FileArtifact, opts Options) Action {
 	}
 
 	targetPath := filepath.Join(repoRoot, cleaned)
+	// A link that points at nothing reads as a missing file, and writing it
+	// would create the file at the link's end, which may be outside the repo.
+	if info, err := os.Lstat(targetPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if _, err := os.Stat(targetPath); os.IsNotExist(err) {
+			action.Status = "error"
+			action.Detail = "target is a symlink that points at nothing; nothing written"
+			return action
+		}
+	}
 	existing, readErr := os.ReadFile(targetPath)
 	switch {
 	case readErr != nil && !os.IsNotExist(readErr):
@@ -962,9 +981,26 @@ func distributeFile(repoRoot string, file FileArtifact, opts Options) Action {
 			// to the pack's sha. Unlike a rule, a file has no marker, so this
 			// holds only for a known receipt: with none, equal bytes prove
 			// equality and nothing more, and the case above leaves it alone.
-			action.Status = "skipped"
-			action.Detail = "already current"
 			action.RecordReceipt = !opts.DryRun
+			mode, wrong, err := correctedMode(targetPath, executable)
+			switch {
+			case err != nil:
+				action.Status = "error"
+				action.Detail = fmt.Sprintf("stat target: %v", err)
+			case !wrong:
+				action.Status = "skipped"
+				action.Detail = "already current"
+			case opts.DryRun:
+				action.Status = "wrote"
+				action.Detail = "would correct mode"
+			default:
+				action.Status = "wrote"
+				action.Detail = "corrected mode"
+				if err := os.Chmod(targetPath, mode); err != nil {
+					action.Status = "error"
+					action.Detail = fmt.Sprintf("correct mode: %v", err)
+				}
+			}
 			return action
 		case strings.TrimPrefix(recorded, "sha256:") != onDisk:
 			action.Status = "skipped"
@@ -977,10 +1013,26 @@ func distributeFile(repoRoot string, file FileArtifact, opts Options) Action {
 		}
 	}
 
+	// An existing file keeps its other bits; only execute may need to follow
+	// the source.
+	var newMode os.FileMode
+	var modeWrong bool
+	if readErr == nil {
+		newMode, modeWrong, err = correctedMode(targetPath, executable)
+		if err != nil {
+			action.Status = "error"
+			action.Detail = fmt.Sprintf("stat target: %v", err)
+			return action
+		}
+	}
+
 	if opts.DryRun {
 		action.Status = "wrote"
 		if readErr == nil {
 			action.Detail = "would update (sideshow-managed, unmodified)"
+			if modeWrong {
+				action.Detail += ", would correct mode"
+			}
 		} else {
 			action.Detail = "would create"
 		}
@@ -994,10 +1046,23 @@ func distributeFile(repoRoot string, file FileArtifact, opts Options) Action {
 	}
 	// Verbatim. No marker, no trailing newline fixup: the pack ships the bytes
 	// the consumer needs to parse.
-	if err := atomicfile.WriteFile(targetPath, sourceData, 0o644); err != nil {
+	perm := os.FileMode(0o644)
+	if executable {
+		perm = 0o755
+	}
+	if err := atomicfile.WriteFile(targetPath, sourceData, perm); err != nil {
 		action.Status = "error"
 		action.Detail = fmt.Sprintf("write: %v", err)
 		return action
+	}
+	// WriteFile keeps the permission bits of a file it replaces and drops
+	// setuid, setgid and sticky; the correction must not put those back.
+	if modeWrong {
+		if err := os.Chmod(targetPath, newMode.Perm()); err != nil {
+			action.Status = "error"
+			action.Detail = fmt.Sprintf("correct mode: %v", err)
+			return action
+		}
 	}
 
 	action.Status = "wrote"
@@ -1006,6 +1071,27 @@ func distributeFile(repoRoot string, file FileArtifact, opts Options) Action {
 		action.Detail = "updated (sideshow-managed, unmodified)"
 	}
 	return action
+}
+
+// correctedMode reports the mode an existing target should have and whether it
+// differs from the one it has. Only execute bits move: an executable source
+// adds execute wherever read is set, any other source removes it, and every
+// other bit stays, so a file a user made private is not opened up. A symlinked
+// target is left alone, since its mode belongs to whatever it points at.
+func correctedMode(path string, executable bool) (os.FileMode, bool, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return 0, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return 0, false, nil
+	}
+	have := info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
+	want := have &^ 0o111
+	if executable {
+		want = have | (have&0o444)>>2
+	}
+	return want, want != have, nil
 }
 
 // PriorChecksums returns the checksums recorded for file artifacts the last time
