@@ -177,7 +177,7 @@ func (r *Registry) Save() error {
 //     (the layout npx bmad-method install produces, with or without
 //     the _bmad/ prefix)
 //  2. sideshow-native pack — marked by pack.yaml at the root
-//  3. library — marked by company.toml at the root (see library.go)
+//  3. library: marked by company.toml at the root (see library.go)
 //
 // Common rejection: an upstream npm source tarball (BMAD-METHOD/
 // repo, with src/ + tools/ + package.json but no _config/manifest.yaml)

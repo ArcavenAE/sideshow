@@ -311,15 +311,15 @@ func checkLibraryLink(root, path, rel string) error {
 		return p == ".." || strings.HasPrefix(p, ".."+string(os.PathSeparator))
 	}
 	if filepath.IsAbs(target) || outside(filepath.Join(filepath.Dir(rel), target)) {
-		return fmt.Errorf("symlink %s -> %s is absolute or leads out of the library", rel, target)
+		return fmt.Errorf("symlink %s (to %s) is absolute or leads out of the library", rel, target)
 	}
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return fmt.Errorf("symlink %s -> %s points at nothing: %w", rel, target, err)
+		return fmt.Errorf("symlink %s (to %s) points at nothing: %w", rel, target, err)
 	}
 	within, err := filepath.Rel(root, resolved)
 	if err != nil || outside(within) {
-		return fmt.Errorf("symlink %s -> %s leads out of the library", rel, target)
+		return fmt.Errorf("symlink %s (to %s) leads out of the library", rel, target)
 	}
 	return nil
 }
