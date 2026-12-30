@@ -91,6 +91,10 @@ type Options struct {
 	// separate map so a rule and a file at the same path never read each
 	// other's receipt.
 	PriorRuleChecksums map[string]string
+
+	// AllowOutside names paths outside the repo that may be written. It comes
+	// from the command line only.
+	AllowOutside []string
 }
 
 // ToRepo distributes artifacts from the manifest to a single subrepo.

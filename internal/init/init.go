@@ -20,7 +20,7 @@ import (
 // The shim contains only config.yaml files — no skills, workflows, or
 // agent definitions. Those are loaded from the sideshow installation
 // by Claude Code's skill discovery.
-func Run(projectRoot string, userName string) error {
+func Run(projectRoot string, userName string, allowed ...string) error {
 	if projectRoot == "" {
 		var err error
 		projectRoot, err = os.Getwd()
