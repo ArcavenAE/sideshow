@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ArcavenAE/sideshow/internal/atomicfile"
+	"github.com/ArcavenAE/sideshow/internal/repopath"
 )
 
 // seedsIdentity names the packs whose runtime reads core.user_name and
@@ -25,7 +26,7 @@ func seedsIdentity(packName string) bool { return packName == "bmad" }
 // a value, and never invents a name: user_name comes from the flag, else
 // git config user.name, else it stays absent. The layer holds a person's
 // name, so nothing is written unless git ignores the file.
-func seedIdentity(repoDir, customDir, flagName string, dryRun bool) error {
+func seedIdentity(repoDir, customDir, flagName string, dryRun bool, allowed ...string) error {
 	layer := filepath.Join(customDir, "config.user.toml")
 	rel, err := filepath.Rel(repoDir, layer)
 	if err != nil {
@@ -69,6 +70,9 @@ func seedIdentity(repoDir, customDir, flagName string, dryRun bool) error {
 	if len(added) == 0 {
 		fmt.Printf("  identity: %s already has %s\n", rel, strings.Join(keyNames(want), " and "))
 		return nil
+	}
+	if _, err := repopath.Resolve(repoDir, layer, allowed); err != nil {
+		return err
 	}
 	if dryRun {
 		fmt.Printf("  would seed %s in %s\n", strings.Join(added, " and "), rel)

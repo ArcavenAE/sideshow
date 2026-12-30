@@ -58,7 +58,9 @@ func TestDistributeHook_MergeThroughASymlinkUpdatesTheTarget(t *testing.T) {
 	if err := os.Symlink(target, settings); err != nil {
 		t.Fatal(err)
 	}
-	if action := distributeHook(repoRoot, testHook, defaultOpts(t.TempDir())); action.Status != "merged" {
+	opts := defaultOpts(t.TempDir())
+	opts.AllowOutside = []string{target}
+	if action := distributeHook(repoRoot, testHook, opts); action.Status != "merged" {
 		t.Fatalf("status %q: %s", action.Status, action.Detail)
 	}
 	if info, err := os.Lstat(settings); err != nil || info.Mode()&os.ModeSymlink == 0 {

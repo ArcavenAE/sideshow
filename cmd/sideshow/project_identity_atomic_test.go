@@ -12,7 +12,7 @@ import (
 
 // scene makes a git repo that ignores the personal layer and returns the
 // layer path and a seed that adds core keys to it.
-func scene(t *testing.T) (string, func() error) {
+func scene(t *testing.T, allowed ...string) (string, func() error) {
 	t.Helper()
 	repo := t.TempDir()
 	if out, err := exec.Command("git", "-C", repo, "init", "-q").CombinedOutput(); err != nil {
@@ -26,7 +26,7 @@ func scene(t *testing.T) (string, func() error) {
 		t.Fatal(err)
 	}
 	return filepath.Join(custom, "config.user.toml"), func() error {
-		return seedIdentity(repo, custom, "Michael", false)
+		return seedIdentity(repo, custom, "Michael", false, allowed...)
 	}
 }
 
@@ -53,8 +53,9 @@ func TestSeedIdentity_AFailedWriteLeavesThePreviousBytes(t *testing.T) {
 
 // A write through a symlink keeps the link and updates its target.
 func TestSeedIdentity_WriteThroughASymlinkUpdatesTheTarget(t *testing.T) {
-	path, save := scene(t)
-	target := filepath.Join(t.TempDir(), "elsewhere")
+	outside := t.TempDir()
+	path, save := scene(t, outside)
+	target := filepath.Join(outside, "elsewhere")
 	if err := os.WriteFile(target, []byte("[other]\nk = 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

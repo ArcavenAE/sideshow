@@ -6,13 +6,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
 
 // overwriteScene lays out one writer with a file already on disk holding
 // seed, and returns the file's path, the seed, and a save that changes it.
-type overwriteScene func(t *testing.T) (path, seed string, save func() error)
+type overwriteScene func(t *testing.T, allowed ...string) (path, seed string, save func() error)
 
 func actionErr(a Action) error {
 	if a.Status == "error" {
@@ -39,8 +40,9 @@ func overwritePins(t *testing.T, scene overwriteScene) {
 		}
 	})
 	t.Run("WriteThroughASymlinkUpdatesTheTarget", func(t *testing.T) {
-		path, seed, save := scene(t)
-		target := filepath.Join(t.TempDir(), "elsewhere")
+		outside := t.TempDir()
+		path, seed, save := scene(t, outside)
+		target := filepath.Join(outside, "elsewhere")
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
 		}
@@ -111,13 +113,14 @@ func plant(t *testing.T, path, content string) {
 }
 
 func TestDistributeRule_AtomicPins(t *testing.T) {
-	overwritePins(t, func(t *testing.T) (string, string, func() error) {
+	overwritePins(t, func(t *testing.T, allowed ...string) (string, string, func() error) {
 		repo := t.TempDir()
 		packRoot := packFile(t, "rule.md", "new rule\n")
 		path := filepath.Join(repo, ".claude", "rules", "r.md")
 		seed := fileMarker("testpack", "0.9.0") + "\nold rule\n"
 		plant(t, path, seed)
 		opts := defaultOpts(packRoot)
+		opts.AllowOutside = allowed
 		// The receipt says sideshow wrote these bytes, so an update is allowed.
 		opts.PriorRuleChecksums = map[string]string{".claude/rules/r.md": "sha256:" + sha256hex([]byte(seed))}
 		return path, seed, func() error {
@@ -127,38 +130,43 @@ func TestDistributeRule_AtomicPins(t *testing.T) {
 }
 
 func TestDistributeClaudeMD_AtomicPins(t *testing.T) {
-	overwritePins(t, func(t *testing.T) (string, string, func() error) {
+	overwritePins(t, func(t *testing.T, allowed ...string) (string, string, func() error) {
 		repo := t.TempDir()
 		packRoot := packFile(t, "section.md", "section body\n")
 		path := filepath.Join(repo, "CLAUDE.md")
 		seed := "# Mine\n"
 		plant(t, path, seed)
+		opts := defaultOpts(packRoot)
+		opts.AllowOutside = allowed
 		return path, seed, func() error {
-			return actionErr(distributeClaudeMD(repo, ClaudeMDArtifact{ID: "s1", Source: "section.md"}, defaultOpts(packRoot)))
+			return actionErr(distributeClaudeMD(repo, ClaudeMDArtifact{ID: "s1", Source: "section.md"}, opts))
 		}
 	})
 }
 
 func TestDistributeGitignore_AtomicPins(t *testing.T) {
-	overwritePins(t, func(t *testing.T) (string, string, func() error) {
+	overwritePins(t, func(t *testing.T, allowed ...string) (string, string, func() error) {
 		repo := t.TempDir()
 		path := filepath.Join(repo, ".gitignore")
 		seed := "node_modules\n"
 		plant(t, path, seed)
+		opts := defaultOpts(t.TempDir())
+		opts.AllowOutside = allowed
 		return path, seed, func() error {
-			return actionErr(distributeGitignore(repo, "/_x/shim", defaultOpts(t.TempDir())))
+			return actionErr(distributeGitignore(repo, "/_x/shim", opts))
 		}
 	})
 }
 
 func TestDistributeFile_AtomicPins(t *testing.T) {
-	overwritePins(t, func(t *testing.T) (string, string, func() error) {
+	overwritePins(t, func(t *testing.T, allowed ...string) (string, string, func() error) {
 		repo := t.TempDir()
 		packRoot := packFile(t, "cfg", "new bytes\n")
 		path := filepath.Join(repo, "conf", "x.cfg")
 		seed := "old bytes\n"
 		plant(t, path, seed)
 		opts := defaultOpts(packRoot)
+		opts.AllowOutside = allowed
 		opts.PriorChecksums = map[string]string{"conf/x.cfg": "sha256:" + sha256hex([]byte(seed))}
 		return path, seed, func() error {
 			return actionErr(distributeFile(repo, FileArtifact{Source: "cfg", Target: "conf/x.cfg"}, opts))
@@ -194,20 +202,17 @@ func TestSeedCustomTemplate_AtomicPins(t *testing.T) {
 			t.Errorf("stray files beside the seed: %v", entries)
 		}
 	})
-	t.Run("DanglingSymlinkCreatesItsTarget", func(t *testing.T) {
+	t.Run("DanglingSymlinkIsRefused", func(t *testing.T) {
 		tpl, dest := scene(t)
 		target := filepath.Join(t.TempDir(), "elsewhere")
 		if err := os.Symlink(target, filepath.Join(dest, "a.toml")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := seedCustomTemplate(tpl, dest); err != nil {
-			t.Fatal(err)
+		if _, err := seedCustomTemplate(tpl, dest); err == nil || !strings.Contains(err.Error(), "points at nothing") {
+			t.Errorf("seed through a link that points at nothing: %v", err)
 		}
-		if info, err := os.Lstat(filepath.Join(dest, "a.toml")); err != nil || info.Mode()&os.ModeSymlink == 0 {
-			t.Fatalf("the link was replaced: %v, %v", info, err)
-		}
-		if _, err := os.Stat(target); err != nil {
-			t.Errorf("the target was not created: %v", err)
+		if _, err := os.Lstat(target); !os.IsNotExist(err) {
+			t.Errorf("a file was created at the link's end: %v", err)
 		}
 	})
 }

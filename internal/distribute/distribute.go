@@ -13,6 +13,7 @@ import (
 	"github.com/ArcavenAE/sideshow/internal/atomicfile"
 	"github.com/ArcavenAE/sideshow/internal/pack"
 	"github.com/ArcavenAE/sideshow/internal/project"
+	"github.com/ArcavenAE/sideshow/internal/repopath"
 )
 
 // markerPrefix is used to identify sideshow-managed files and sections.
@@ -70,6 +71,10 @@ type Action struct {
 	// although nothing was written, so a skipped or unchanged file keeps the
 	// receipt that lets the next run tell an edit from sideshow's own bytes.
 	RecordReceipt bool
+
+	// Refused marks a write that was not made because it would land outside
+	// the repo. The run exits nonzero when any action has it.
+	Refused bool
 }
 
 // Options controls distribution behavior.
@@ -91,6 +96,27 @@ type Options struct {
 	// separate map so a rule and a file at the same path never read each
 	// other's receipt.
 	PriorRuleChecksums map[string]string
+
+	// AllowOutside names paths outside the repo that may be written. It comes
+	// from the command line only.
+	AllowOutside []string
+}
+
+// refuse marks action as a write that keeping inside the repo does not allow.
+func refuse(action Action, opts Options, err error) Action {
+	action.Status = "error"
+	action.Refused = true
+	action.Detail = err.Error()
+	if opts.DryRun {
+		action.Detail = "would refuse: " + action.Detail
+	}
+	return action
+}
+
+// keepInside reports why a write to path may not be made, or nil.
+func keepInside(repoRoot, path string, opts Options) error {
+	_, err := repopath.Resolve(repoRoot, path, opts.AllowOutside)
+	return err
 }
 
 // ToRepo distributes artifacts from the manifest to a single subrepo.
@@ -300,6 +326,14 @@ func distributeRule(repoRoot string, rule RuleArtifact, opts Options) Action {
 		// Known receipt and unedited, but the pack's bytes moved: update.
 	}
 
+	if kerr := keepInside(repoRoot, targetPath, opts); kerr != nil {
+		if recorded, known := opts.PriorRuleChecksums[rule.Target]; known {
+			action.Artifact = pack.DistributedArtifact{Type: "rules", Path: rule.Target, Checksum: recorded}
+			action.RecordReceipt = !opts.DryRun
+		}
+		return refuse(action, opts, kerr)
+	}
+
 	if opts.DryRun {
 		if err == nil {
 			action.Status = "wrote"
@@ -397,6 +431,10 @@ func distributeHook(repoRoot string, hook HookArtifact, opts Options) Action {
 		action.Status = "skipped"
 		action.Detail = fmt.Sprintf("%s hook already exists", hook.Event)
 		return action
+	}
+
+	if err := keepInside(repoRoot, settingsPath, opts); err != nil {
+		return refuse(action, opts, err)
 	}
 
 	if opts.DryRun {
@@ -509,6 +547,15 @@ func distributeClaudeMD(repoRoot string, section ClaudeMDArtifact, opts Options)
 		return action
 	}
 
+	if err := keepInside(repoRoot, claudeMDPath, opts); err != nil {
+		if readErr == nil && strings.Contains(string(existingData), injected) {
+			action.Status = "skipped"
+			action.Detail = fmt.Sprintf("section %s already current", section.ID)
+			return action
+		}
+		return refuse(action, opts, err)
+	}
+
 	var newContent string
 
 	if readErr == nil {
@@ -591,6 +638,10 @@ func distributeSymlink(repoRoot string, link SymlinkArtifact, opts Options) Acti
 		return action
 	}
 
+	if err := keepInside(repoRoot, linkPath, opts); err != nil {
+		return refuse(action, opts, err)
+	}
+
 	if opts.DryRun {
 		action.Status = "wrote"
 		action.Detail = fmt.Sprintf("would create symlink %s → %s", link.Path, link.Target)
@@ -670,6 +721,8 @@ func distributeCustomBridge(repoRoot string, bridge CustomBridgeArtifact, opts O
 	} else if !os.IsNotExist(statErr) {
 		dirAction.Status = "error"
 		dirAction.Detail = fmt.Sprintf("stat %s: %v", perRepo, statErr)
+	} else if kerr := keepInside(repoRoot, perRepoAbs, opts); kerr != nil {
+		dirAction = refuse(dirAction, opts, kerr)
 	} else if opts.DryRun {
 		dirAction.Status = "wrote"
 		if hasTemplateContent(templateDir) {
@@ -762,6 +815,11 @@ func distributeRuntimeLinks(repoRoot, shimDir string, links []RuntimeLink, opts 
 			continue
 		}
 
+		if err := keepInside(repoRoot, linkPath, opts); err != nil {
+			actions = append(actions, refuse(action, opts, err))
+			continue
+		}
+
 		if opts.DryRun {
 			action.Status = "wrote"
 			action.Detail = fmt.Sprintf("would link %s → %s", linkRel, target)
@@ -819,6 +877,9 @@ func seedCustomTemplate(templateDir, destDir string) (int, error) {
 			return relErr
 		}
 		target := filepath.Join(destDir, rel)
+		if _, err := repopath.Resolve(destDir, target, nil); err != nil {
+			return err
+		}
 		if d.IsDir() {
 			return os.MkdirAll(target, 0o755)
 		}
@@ -860,6 +921,10 @@ func distributeGitignore(repoRoot string, line string, opts Options) Action {
 				return action
 			}
 		}
+	}
+
+	if err := keepInside(repoRoot, giPath, opts); err != nil {
+		return refuse(action, opts, err)
 	}
 
 	if opts.DryRun {
@@ -946,14 +1011,15 @@ func distributeFile(repoRoot string, file FileArtifact, opts Options) Action {
 	}
 
 	targetPath := filepath.Join(repoRoot, cleaned)
-	// A link that points at nothing reads as a missing file, and writing it
-	// would create the file at the link's end, which may be outside the repo.
-	if info, err := os.Lstat(targetPath); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		if _, err := os.Stat(targetPath); os.IsNotExist(err) {
-			action.Status = "error"
-			action.Detail = "target is a symlink that points at nothing; nothing written"
-			return action
+	// refused keeps the receipt of what sideshow last wrote, so a later run
+	// that is allowed the path can still tell its own bytes from an edit.
+	refused := func(err error) Action {
+		recorded, known := opts.PriorChecksums[file.Target]
+		action.RecordReceipt = known && !opts.DryRun
+		if known {
+			action.Artifact.Checksum = recorded
 		}
+		return refuse(action, opts, err)
 	}
 	existing, readErr := os.ReadFile(targetPath)
 	switch {
@@ -983,6 +1049,7 @@ func distributeFile(repoRoot string, file FileArtifact, opts Options) Action {
 			// equality and nothing more, and the case above leaves it alone.
 			action.RecordReceipt = !opts.DryRun
 			mode, wrong, err := correctedMode(targetPath, executable)
+			kerr := keepInside(repoRoot, targetPath, opts)
 			switch {
 			case err != nil:
 				action.Status = "error"
@@ -990,6 +1057,8 @@ func distributeFile(repoRoot string, file FileArtifact, opts Options) Action {
 			case !wrong:
 				action.Status = "skipped"
 				action.Detail = "already current"
+			case kerr != nil:
+				return refused(kerr)
 			case opts.DryRun:
 				action.Status = "wrote"
 				action.Detail = "would correct mode"
@@ -1024,6 +1093,10 @@ func distributeFile(repoRoot string, file FileArtifact, opts Options) Action {
 			action.Detail = fmt.Sprintf("stat target: %v", err)
 			return action
 		}
+	}
+
+	if err := keepInside(repoRoot, targetPath, opts); err != nil {
+		return refused(err)
 	}
 
 	if opts.DryRun {

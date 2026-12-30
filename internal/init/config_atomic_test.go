@@ -5,6 +5,7 @@ package init
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -58,21 +59,18 @@ func TestRun_NewFileIs0644UnderUmask022AndLeavesNoTempFile(t *testing.T) {
 	}
 }
 
-// A dangling symlink at the path keeps its link and gets its target
-// created, as an in-place write did.
-func TestRun_DanglingSymlinkCreatesItsTarget(t *testing.T) {
+// A config path that is a link pointing at nothing is refused: writing it
+// would create the file at the link's end.
+func TestKeepsInside_BmadConfig(t *testing.T) {
 	path, create := scene(t)
 	target := filepath.Join(t.TempDir(), "elsewhere")
 	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
 	}
-	if err := create(); err != nil {
-		t.Fatal(err)
+	if err := create(); err == nil || !strings.Contains(err.Error(), "points at nothing") {
+		t.Errorf("init through a link that points at nothing: %v", err)
 	}
-	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
-		t.Fatalf("the link was replaced: %v, %v", info, err)
-	}
-	if _, err := os.Stat(target); err != nil {
-		t.Errorf("the target was not created: %v", err)
+	if _, err := os.Lstat(target); !os.IsNotExist(err) {
+		t.Errorf("a file was created at the link's end: %v", err)
 	}
 }
