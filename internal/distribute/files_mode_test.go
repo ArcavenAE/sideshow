@@ -222,3 +222,58 @@ func TestDistributeFile_ModeOfASymlinkedTargetIsLeftAlone(t *testing.T) {
 
 	wantMode(t, repo, "bin/gather", 0o600)
 }
+
+// A link that points at nothing reads as a new file. Writing it would create
+// the file wherever the link points, which can be outside the repo.
+func TestDistributeFile_RefusesADanglingSymlinkTarget(t *testing.T) {
+	for name, dryRun := range map[string]bool{"real run": false, "dry run": true} {
+		t.Run(name, func(t *testing.T) {
+			packRoot, manifest := modePack(t)
+			repo := filesRepo(t)
+			outside := filepath.Join(t.TempDir(), "not-there")
+			if err := os.MkdirAll(filepath.Join(repo.AbsPath, "bin"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(repo.AbsPath, "bin/gather")); err != nil {
+				t.Fatal(err)
+			}
+			opts := defaultOpts(packRoot)
+			opts.DryRun = dryRun
+
+			result := ToRepo(repo, manifest, opts)
+
+			if a := result.Actions[0]; a.Status != "error" || !strings.Contains(a.Detail, "symlink") {
+				t.Errorf("status %q detail %q, want an error naming the symlink", a.Status, a.Detail)
+			}
+			if _, err := os.Lstat(outside); !os.IsNotExist(err) {
+				t.Errorf("a file was created outside the repo at the link's end (lstat: %v)", err)
+			}
+		})
+	}
+}
+
+// Replacing a file has always dropped setuid and setgid. Correcting its
+// execute bits in the same run must not put them back on the new content.
+func TestDistributeFile_UpdateStillDropsSetIDBits(t *testing.T) {
+	packRoot, manifest := modePack(t)
+	repo := filesRepo(t)
+	writeMode(t, filepath.Join(packRoot, "gather"), scriptBody, 0o644)
+	opts := defaultOpts(packRoot)
+	opts.PriorChecksums = receiptsFor(ToRepo(repo, manifest, opts))
+	target := filepath.Join(repo.AbsPath, "bin/gather")
+	if err := os.Chmod(target, 0o644|os.ModeSetuid|os.ModeSetgid); err != nil {
+		t.Fatal(err)
+	}
+	writeMode(t, filepath.Join(packRoot, "gather"), scriptBody+"echo more\n", 0o755)
+
+	ToRepo(repo, manifest, opts)
+
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&(os.ModeSetuid|os.ModeSetgid) != 0 {
+		t.Errorf("mode = %v, want setuid and setgid dropped", info.Mode())
+	}
+	wantMode(t, repo, "bin/gather", 0o755)
+}
