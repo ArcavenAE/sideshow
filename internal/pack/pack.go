@@ -210,8 +210,8 @@ func ValidateShape(sourcePath string) error {
 
 	return fmt.Errorf(
 		"source path %q does not look like a sideshow-installable pack: "+
-			"expected either an installer-output layout (_config/manifest.yaml) "+
-			"or a sideshow-native pack (pack.yaml at the root)",
+			"expected an installer-output layout (_config/manifest.yaml), "+
+			"a sideshow-native pack (pack.yaml at the root) or a library (company.toml at the root)",
 		sourcePath,
 	)
 }
@@ -768,9 +768,13 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 	if err := UpdateRegistry(func(reg *Registry) error {
 		// Remove existing entry for this pack
 		var filtered []InstalledPack
+		// Hashes recorded for library versions outlive this entry.
+		var hashes map[string]string
 		for _, p := range reg.Packs {
 			if p.Name != name {
 				filtered = append(filtered, p)
+			} else {
+				hashes = p.TreeSHA256
 			}
 		}
 		filtered = append(filtered, InstalledPack{
@@ -781,6 +785,7 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 
 			TarballSHA256: opts.TarballSHA256,
 			Verified:      opts.Verified,
+			TreeSHA256:    hashes,
 		})
 		reg.Packs = filtered
 		return nil

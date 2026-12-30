@@ -27,6 +27,8 @@ const libraryFile = "company.toml"
 var (
 	libraryNameRE    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
 	libraryVersionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
+	// headRE matches a commit date and hash, taking the short hash.
+	headRE = regexp.MustCompile(`^([0-9]{4}-[0-9]{2}-[0-9]{2}) ([0-9a-f]{7})[0-9a-f]+$`)
 )
 
 // freezeTop takes the write bits off a published version folder. A test makes
@@ -108,12 +110,23 @@ func installLibrary(name, source string, opts InstallOptions) error {
 
 	nameDir := filepath.Join(PacksDir(), name)
 	dest := filepath.Join(nameDir, version)
-	if _, err := os.Lstat(dest); !errors.Is(err, fs.ErrNotExist) {
+	// A version in the store with no recorded hash is what an install that
+	// failed after its rename leaves. It can be finished from the same source.
+	finishing := false
+	switch info, err := os.Lstat(dest); {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return fmt.Errorf("read store version %s %s: %w", name, version, err)
+	default:
+		recorded, err := recordedHash(name, version)
 		if err != nil {
-			return fmt.Errorf("read store version %s %s: %w", name, version, err)
+			return err
 		}
-		return fmt.Errorf("%w: %s %s is in the store, and a library version is never written again. "+
-			"'sideshow use %s %s' activates it", ErrVersionInstalled, name, version, name, version)
+		if recorded != "" || !info.IsDir() {
+			return fmt.Errorf("%w: %s %s is in the store, and a library version is never written again. "+
+				"'sideshow use %s %s' activates it", ErrVersionInstalled, name, version, name, version)
+		}
+		finishing = true
 	}
 
 	fmt.Printf("Installing %s %s from %s\n", name, version, source)
@@ -125,24 +138,80 @@ func installLibrary(name, source string, opts InstallOptions) error {
 		return fmt.Errorf("create partial dir: %w", err)
 	}
 	count, hash, err := buildLibrary(source, partial, data)
-	if err == nil {
+	if err == nil && !finishing {
 		err = publishLibrary(partial, dest)
 	}
 	if err != nil {
 		return fmt.Errorf("install library: %w\nwhat was copied is left at %s", err, partial)
 	}
-
-	activated, err := recordLibrary(name, version, hash, opts)
-	if err != nil {
-		return fmt.Errorf("%s %s is in the store but was not recorded: %w", name, version, err)
+	if finishing {
+		stored, err := treehash.Hash(dest)
+		if err != nil {
+			return fmt.Errorf("hash %s: %w", dest, err)
+		}
+		if stored != hash {
+			return fmt.Errorf("%w: %s differs from the source, so nothing was changed. "+
+				"The copy built to compare is at %s", ErrVersionInstalled, dest, partial)
+		}
+		fmt.Printf("%s already holds this version with no recorded hash; finishing it.\n"+
+			"The copy built to compare is left at %s\n", dest, partial)
 	}
-	fmt.Printf("Installed %d files to %s\n", count, dest)
 	fmt.Printf("Tree hash: %s\n", hash)
+
+	unfinished := func(current string, err error) error {
+		return fmt.Errorf("%s %s is at %s, but the install did not finish: %w\n%s. "+
+			"Run the same install again to finish it", name, version, dest, err, current)
+	}
+	if err := freezeTop(dest); err != nil {
+		return unfinished("current did not move", fmt.Errorf("freeze %s: %w", dest, err))
+	}
+	activated, moved, err := recordLibrary(name, version, hash, opts)
+	if err != nil {
+		current := "current did not move"
+		if moved {
+			current = "current moved to " + version
+		}
+		return unfinished(current, err)
+	}
+
+	fmt.Printf("Installed %d files to %s\n", count, dest)
 	switch {
 	case !activated:
 		fmt.Printf("Not activated: current stays as-is. Run 'sideshow use %s %s' to activate.\n", name, version)
 	case !opts.Activate:
-		fmt.Printf("--no-activate ignored: this is the first install of %s, so %s is activated.\n", name, version)
+		fmt.Printf("--no-activate ignored: %s is current for %s.\n", version, name)
+	}
+	return noteUnrecordedCurrent(name)
+}
+
+// recordedHash is the tree hash the registry holds for a version, or "".
+func recordedHash(name, version string) (string, error) {
+	reg, err := LoadRegistry()
+	if err != nil {
+		return "", err
+	}
+	for _, p := range reg.Packs {
+		if p.Name == name {
+			return p.TreeSHA256[version], nil
+		}
+	}
+	return "", nil
+}
+
+// noteUnrecordedCurrent says so when current names a version with no recorded
+// hash. None is recorded without the source to compare it with.
+func noteUnrecordedCurrent(name string) error {
+	current, err := os.Readlink(filepath.Join(PacksDir(), name, "current"))
+	if err != nil {
+		return fmt.Errorf("read current of %s: %w", name, err)
+	}
+	recorded, err := recordedHash(name, current)
+	if err != nil {
+		return err
+	}
+	if recorded == "" {
+		fmt.Printf("note: current points at %s, which has no recorded tree hash. "+
+			"Install it again from its source to record one.\n", current)
 	}
 	return nil
 }
@@ -177,7 +246,11 @@ func gitOutput(dir string, args ...string) (string, error) {
 // will not read is never taken for a plain folder.
 func gitTracksLibrary(dir string) (bool, error) {
 	if _, err := gitOutput(dir, "rev-parse", "--git-dir"); err != nil {
-		if errors.Is(err, exec.ErrNotFound) || strings.Contains(err.Error(), "not a git repository") {
+		// Only the search coming up empty means no checkout. A .git that
+		// points somewhere missing is a broken one.
+		if errors.Is(err, exec.ErrNotFound) ||
+			strings.Contains(err.Error(), "not a git repository (or any of the parent directories)") ||
+			strings.Contains(err.Error(), "not a git repository (or any parent up to mount point") {
 			return false, nil
 		}
 		return false, err
@@ -211,20 +284,69 @@ func requireCleanLibrary(dir string) error {
 		return fmt.Errorf("uncommitted or ignored files in %s (paths from the repo root):\n  %s",
 			dir, strings.Join(files, "\n  "))
 	}
-	return nil
+	return requireIndexedFolder(dir)
+}
+
+// requireIndexedFolder refuses a folder that git status calls clean and that
+// still is not what the commit holds: entries status is told not to look at,
+// submodules, links or exec bits the checkout did not keep, and paths that
+// are missing or named differently.
+func requireIndexedFolder(dir string) error {
+	out, err := gitOutput(dir, "ls-files", "--stage", "-v", "-z", "--", ".")
+	if err != nil {
+		return err
+	}
+	listed := map[string]bool{}
+	for _, rec := range strings.Split(out, "\x00") {
+		if rec == "" {
+			continue
+		}
+		meta, path, ok := strings.Cut(rec, "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 4 {
+			return fmt.Errorf("unexpected line from git ls-files: %q", rec)
+		}
+		tag, mode := fields[0], fields[1]
+		switch {
+		case tag != strings.ToUpper(tag):
+			return fmt.Errorf("%s is marked assume-unchanged in git, so it cannot be checked", path)
+		case tag == "S":
+			return fmt.Errorf("%s is marked skip-worktree in git, so it cannot be checked", path)
+		case mode == "160000":
+			return fmt.Errorf("%s is a submodule, which a library cannot hold", path)
+		}
+		listed[path] = true
+		info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(path)))
+		if err != nil {
+			return fmt.Errorf("%s is in the commit but cannot be read: %w", path, err)
+		}
+		switch isLink := info.Mode()&fs.ModeSymlink != 0; {
+		case mode == "120000" && !isLink:
+			return fmt.Errorf("%s is a symlink in git but not in this checkout", path)
+		case mode != "120000" && (info.Mode().Perm()&0o100 != 0) != (mode == "100755"):
+			return fmt.Errorf("%s differs from git in its executable bit", path)
+		}
+	}
+	// Byte for byte, which a case-insensitive file system does not do.
+	return walkLibrary(dir, func(_, rel string, d fs.DirEntry) error {
+		if !d.IsDir() && !listed[filepath.ToSlash(rel)] {
+			return fmt.Errorf("%s is not in the commit under that name", rel)
+		}
+		return nil
+	})
 }
 
 // commitVersion names a version by the HEAD commit: <commit date>-<short sha>.
 func commitVersion(dir string) (string, error) {
-	out, err := gitOutput(dir, "log", "-1", "--format=%cs %H")
+	out, err := gitOutput(dir, "log", "--no-show-signature", "-1", "--format=%cs %H")
 	if err != nil {
 		return "", err
 	}
-	date, sha, ok := strings.Cut(strings.TrimSpace(out), " ")
-	if !ok || len(sha) < 7 || !safeVersion(date+"-"+sha[:7]) {
+	m := headRE.FindStringSubmatch(strings.TrimSpace(out))
+	if m == nil {
 		return "", fmt.Errorf("cannot read a version from the HEAD commit of %s: %q", dir, out)
 	}
-	return date + "-" + sha[:7], nil
+	return m[1] + "-" + m[2], nil
 }
 
 // stampVersion inserts one version line above the first key or table, below
@@ -376,30 +498,27 @@ func buildLibrary(source, partial string, manifest []byte) (count int, hash stri
 }
 
 // publishLibrary renames the built folder to its version name. The top folder
-// stays writable until then, since a rename needs it.
+// stays writable until after, since a rename needs it.
 func publishLibrary(partial, dest string) error {
 	if err := os.Chmod(partial, 0o755); err != nil {
 		return err
 	}
-	if err := os.Rename(partial, dest); err != nil {
-		return err
-	}
-	if err := freezeTop(dest); err != nil {
-		return fmt.Errorf("freeze %s: %w", dest, err)
-	}
-	return nil
+	return os.Rename(partial, dest)
 }
 
 // recordLibrary activates the version if asked, or if it is the first install,
 // and records its tree hash beside those of the versions already there.
-func recordLibrary(name, version, hash string, opts InstallOptions) (activated bool, err error) {
+func recordLibrary(name, version, hash string, opts InstallOptions) (activated, moved bool, err error) {
 	currentLink := filepath.Join(PacksDir(), name, "current")
 	_, curErr := os.Lstat(currentLink)
-	activated = opts.Activate || errors.Is(curErr, fs.ErrNotExist)
-	if activated {
+	// An earlier attempt may have moved current here before it failed.
+	target, _ := os.Readlink(currentLink)
+	activated = opts.Activate || errors.Is(curErr, fs.ErrNotExist) || target == version
+	if activated && target != version {
 		if err := flipCurrent(currentLink, version); err != nil {
-			return false, fmt.Errorf("create current symlink: %w", err)
+			return false, false, fmt.Errorf("create current symlink: %w", err)
 		}
+		moved = true
 	}
 	err = UpdateRegistry(func(reg *Registry) error {
 		at := -1
@@ -430,5 +549,5 @@ func recordLibrary(name, version, hash string, opts InstallOptions) (activated b
 		}
 		return nil
 	})
-	return activated, err
+	return activated, moved, err
 }
