@@ -161,3 +161,13 @@ func TestResolve_EmptyAllowedValueAllowsNothing(t *testing.T) {
 	t.Chdir(outside)
 	wantOutside(t, root, filepath.Join(root, "f"), []string{""}, filepath.Join(outside, "f"))
 }
+
+// A root reached through a link is the same repo.
+func TestResolve_RootThroughALink(t *testing.T) {
+	root, _ := dirs(t)
+	mkfile(t, filepath.Join(root, "f"))
+	alias := filepath.Join(t.TempDir(), "repo")
+	link(t, root, alias)
+	wantPath(t, alias, filepath.Join(alias, "f"), nil, filepath.Join(root, "f"))
+	wantPath(t, alias, filepath.Join(alias, "new", "f"), nil, filepath.Join(root, "new", "f"))
+}
