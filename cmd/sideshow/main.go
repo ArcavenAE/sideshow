@@ -46,9 +46,10 @@ Usage:
   sideshow project init <pack> [--user-name <name>] [--allow-outside <path>]... [--dry-run]
                                           Apply consumer-repo convention to cwd and
                                           register it as a custom-skills source.
-                                          init and project init write only inside the
-                                          repo; --allow-outside names a path outside it
-                                          that may be written. A refused write exits 1.
+                                          What init and project init write into a
+                                          project stays inside it; --allow-outside names
+                                          a path outside that may be written. A refused
+                                          write exits 1.
   sideshow project unregister <pack> [--repo <path>]
                                           Remove a repo from the custom-skills source
                                           registry (next sync withdraws its skills)
@@ -327,12 +328,18 @@ func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool, a
 
 	// Resolve subrepos
 	repos := project.ResolveSubrepos(projectRoot, manifest)
+	// A repo folder must land inside the project, or be named on the command
+	// line. One that does neither is left alone and the others go on.
 	var present, absent int
+	refusedRepos := map[string]error{}
 	for _, r := range repos {
-		if r.Present {
-			present++
-		} else {
+		if !r.Present {
 			absent++
+			continue
+		}
+		present++
+		if _, err := repopath.Resolve(projectRoot, r.AbsPath, allowOutside); err != nil {
+			refusedRepos[r.Name] = repoFolderError(r.RelPath, err)
 		}
 	}
 	fmt.Printf("Project: %s\n", filepath.Base(projectRoot))
@@ -352,11 +359,22 @@ func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool, a
 			return fmt.Errorf("write refused: %w", err)
 		}
 	}
-	id, err := project.InitIdentity(projectRoot, filepath.Base(projectRoot), filepath.Base(manifestPath))
-	if err != nil {
-		return fmt.Errorf("init project identity: %w", err)
+	// A dry run does not create the identity. A project with none has no
+	// receipts either, so an empty ID finds what the real run would find.
+	id := existingID
+	switch {
+	case id != nil:
+		fmt.Printf("Project ID: %s\n\n", id.ID)
+	case dryRun:
+		id = &project.Identity{}
+		fmt.Printf("would create .sideshow/project.yaml\n\n")
+	default:
+		id, err = project.InitIdentity(projectRoot, filepath.Base(projectRoot), filepath.Base(manifestPath))
+		if err != nil {
+			return fmt.Errorf("init project identity: %w", err)
+		}
+		fmt.Printf("Project ID: %s\n\n", id.ID)
 	}
-	fmt.Printf("Project ID: %s\n\n", id.ID)
 
 	// Load registry
 	reg, err := pack.LoadRegistry()
@@ -428,6 +446,18 @@ func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool, a
 		}
 
 		for _, repo := range repos {
+			if rerr, ok := refusedRepos[repo.Name]; ok {
+				// A result with an error is not recorded, so the repo keeps
+				// the receipts it had.
+				allResults = append(allResults, distribute.Result{RepoName: repo.Name, Error: rerr})
+				verb := "error"
+				if dryRun {
+					verb = "would refuse"
+				}
+				fmt.Printf("  %s/\n    %s: %v\n", repo.Name, verb, rerr)
+				continue
+			}
+
 			// File artifacts have no in-file ownership marker, so the prior
 			// receipt is how distributeFile tells its own unmodified output
 			// from a file the user has since edited. Per repo, per pack.
@@ -494,6 +524,9 @@ func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool, a
 			skippedRepos++
 			continue
 		}
+		if r.Error != nil {
+			continue
+		}
 		for _, a := range r.Actions {
 			if a.Refused {
 				refused++
@@ -516,7 +549,10 @@ func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool, a
 	if dryRun {
 		fmt.Println("=== DRY RUN (no files changed) ===")
 	}
-	fmt.Printf("Summary: %d repos processed, %d not cloned\n", present, absent)
+	fmt.Printf("Summary: %d repos processed, %d not cloned\n", present-len(refusedRepos), absent)
+	if len(refusedRepos) > 0 {
+		fmt.Printf("  %d repo folder(s) refused\n", len(refusedRepos))
+	}
 	fmt.Printf("  %d wrote, %d merged, %d skipped, %d conflicts, %d errors\n",
 		wrote, merged, skipped, conflicts, failed)
 
@@ -537,7 +573,17 @@ func runInitProject(projectRoot, manifestPath, packFilter string, dryRun bool, a
 		fmt.Println("└─────────────────────────────────────────────────┘")
 	}
 
-	return refusedError(refused)
+	return refusedError(refused + len(refusedRepos))
+}
+
+// repoFolderError words a refusal for a whole repo folder.
+func repoFolderError(relPath string, err error) error {
+	var outside *repopath.OutsideError
+	if errors.As(err, &outside) {
+		return fmt.Errorf("repo folder %s resolves to %s, outside the project; nothing written in it. To allow: --allow-outside %s",
+			relPath, outside.Resolved, outside.Resolved)
+	}
+	return err
 }
 
 // refusedError makes a run that refused a write exit nonzero.
