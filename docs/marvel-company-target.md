@@ -20,7 +20,9 @@ The marvel-aware parts are listed under "Gated" below, as one operator call. Not
 
 ## Versions
 
-A library's versions are semantic versions. A release is `1.2.0`: the first number changes when a change can break a team that uses it, the second when roles are added, the third for fixes. An early build for testing is a prerelease, `1.3.0-alpha.1`, the form vsdd-factory already uses (`1.0.0-rc.23`). A prerelease is never picked unless asked for.
+A library's version is `<commit date>-<short sha>`, for example `2026-11-01-b41d0e2`, the form marvel's schema requires (marvel `docs/design/company-recipe-schema.md`). It names the version directory and equals the `version` key in `company.toml`. `install --from` keeps a version already in that file and otherwise stamps one from the HEAD commit.
+
+The `@` install forms, `--dev` names and `update` below were written for semantic versions. They are not built, and need a new ordering rule before they are.
 
 ## Install kinds
 

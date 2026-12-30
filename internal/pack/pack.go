@@ -171,12 +171,13 @@ func (r *Registry) Save() error {
 }
 
 // ValidateShape returns nil if sourcePath looks like a recognized pack
-// shape sideshow knows how to install. Two shapes are accepted today:
+// shape sideshow knows how to install. Three shapes are accepted today:
 //
 //  1. bmad installer output — marked by _config/manifest.yaml
 //     (the layout npx bmad-method install produces, with or without
 //     the _bmad/ prefix)
 //  2. sideshow-native pack — marked by pack.yaml at the root
+//  3. library — marked by company.toml at the root (see library.go)
 //
 // Common rejection: an upstream npm source tarball (BMAD-METHOD/
 // repo, with src/ + tools/ + package.json but no _config/manifest.yaml)
@@ -188,7 +189,7 @@ func ValidateShape(sourcePath string) error {
 		hasFile(sourcePath, "_bmad", "_config", "manifest.yaml") {
 		return nil
 	}
-	if hasFile(sourcePath, "pack.yaml") {
+	if hasFile(sourcePath, "pack.yaml") || hasFile(sourcePath, libraryFile) {
 		return nil
 	}
 
@@ -590,6 +591,12 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 	}
 	if !info.IsDir() {
 		return fmt.Errorf("source path is not a directory: %s", sourcePath)
+	}
+
+	// A library has its own install: a stamped version, a recorded tree hash
+	// and no write over an installed version.
+	if hasFile(sourcePath, libraryFile) {
+		return installLibrary(name, sourcePath, opts)
 	}
 
 	// Validate pack shape before copying. Sideshow accepts two shapes:
