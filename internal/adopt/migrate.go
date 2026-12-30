@@ -37,6 +37,8 @@ import (
 // Only the operator can complete that list, so the sweep sources are
 // disclosed and extensible rather than guessed at.
 type MigrateOptions struct {
+	// AllowOutside names paths outside a repo that may be written.
+	AllowOutside []string
 	// RepoDir is the repo the operator intends to adopt next. It joins
 	// the sweep set like any other candidate.
 	RepoDir    string

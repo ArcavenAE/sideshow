@@ -27,12 +27,14 @@ import (
 
 // Options configures Enable and Disable.
 type Options struct {
-	RepoDir    string
-	Pack       string
-	Version    string // "" resolves the registered version
-	Scope      bindings.RepoScope
-	LedgerPath string // "" means ledger.Path()
-	ConfigDir  string // "" means foreign.ConfigDir()
+	// AllowOutside names paths outside the repo that may be written.
+	AllowOutside []string
+	RepoDir      string
+	Pack         string
+	Version      string // "" resolves the registered version
+	Scope        bindings.RepoScope
+	LedgerPath   string // "" means ledger.Path()
+	ConfigDir    string // "" means foreign.ConfigDir()
 	// OverrideStaleLock permits proceeding past an EXPIRED factory
 	// lock and the soft in-flight signals. Hard signals never pass.
 	OverrideStaleLock bool

@@ -40,12 +40,14 @@ import (
 
 // Options configures an adoption.
 type Options struct {
-	RepoDir    string
-	Pack       string
-	Version    string // "" adopts at the foreign tree's running version
-	Scope      bindings.RepoScope
-	LedgerPath string
-	ConfigDir  string
+	// AllowOutside names paths outside the repo that may be written.
+	AllowOutside []string
+	RepoDir      string
+	Pack         string
+	Version      string // "" adopts at the foreign tree's running version
+	Scope        bindings.RepoScope
+	LedgerPath   string
+	ConfigDir    string
 	// OverrideStaleLock passes through to enable's factory guard.
 	OverrideStaleLock bool
 	// AllowVersionChange permits adopting at a version other than the
