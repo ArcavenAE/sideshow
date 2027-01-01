@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // These tests drive the built binary in a scratch home, as setup_test.go does.
@@ -383,4 +385,172 @@ func TestUninstallRefusesARegistryLinkedOutOfTheStore(t *testing.T) {
 	wantExit(t, code, out, false)
 	wantText(t, out, "outside the store")
 	wantPresent(t, e.skill("demo-hello"), e.versionDir("demo", "1.0.0"))
+}
+
+// syncedDemo installs demo 1.0.0 and binds its skill.
+func syncedDemo(t *testing.T) setupEnv {
+	t.Helper()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	e.mustRun(t, "commands", "sync")
+	return e
+}
+
+// refusedUninstall runs an uninstall that must remove nothing and say why.
+func (e setupEnv) refusedUninstall(t *testing.T, arg, say string) {
+	t.Helper()
+	out, code := e.run(t, "uninstall", arg, "--yes")
+	wantExit(t, code, out, false)
+	wantText(t, out, say)
+	wantPresent(t, e.skill("demo-hello"), e.versionDir("demo", "1.0.0"))
+}
+
+func TestUninstallKeepsAndNamesWhatItCannotShowItWrote(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(t *testing.T, e setupEnv) (keep string){
+		"edited skill": func(t *testing.T, e setupEnv) string {
+			p := filepath.Join(e.skill("demo-hello"), "SKILL.md")
+			writeSetupFile(t, p, "my edit\n", 0o644)
+			return p
+		},
+		"added file": func(t *testing.T, e setupEnv) string {
+			p := filepath.Join(e.skill("demo-hello"), "notes.md")
+			writeSetupFile(t, p, "mine\n", 0o644)
+			return p
+		},
+		"recorded path the version does not write": func(t *testing.T, e setupEnv) string {
+			p := filepath.Join(e.skill("user-own"), "SKILL.md")
+			writeSetupFile(t, p, "mine\n", 0o644)
+			e.addSynced(t, e.skill("user-own"))
+			return p
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := syncedDemo(t)
+			keep := change(t, e)
+			out := e.mustRun(t, "uninstall", "demo", "--yes")
+			wantText(t, out, "kept "+filepath.Dir(keep))
+			wantPresent(t, keep)
+			wantGone(t, e.versionDir("demo", "1.0.0"))
+		})
+	}
+}
+
+func TestUninstallKeepsAFolderThatIsNotAVersion(t *testing.T) {
+	t.Parallel()
+	e := syncedDemo(t)
+	own := filepath.Join(e.data, "packs", "demo", "notes", "own.txt")
+	writeSetupFile(t, own, "mine\n", 0o644)
+	out := e.mustRun(t, "uninstall", "demo", "--yes")
+	wantText(t, out, "kept "+filepath.Dir(own))
+	wantPresent(t, own)
+	wantGone(t, e.versionDir("demo", "1.0.0"))
+}
+
+func TestUninstallFinishesWhenOnlyTheRegistryEntryIsLeft(t *testing.T) {
+	t.Parallel()
+	e := syncedDemo(t)
+	writeSetupFile(t, filepath.Join(e.data, "kept-registry.yaml"), e.registry(t), 0o644)
+	e.mustRun(t, "uninstall", "demo", "--yes")
+	data, err := os.ReadFile(filepath.Join(e.data, "kept-registry.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSetupFile(t, filepath.Join(e.data, "registry.yaml"), string(data), 0o644)
+	e.mustRun(t, "uninstall", "demo", "--yes")
+	if strings.Contains(e.registry(t), "demo") {
+		t.Errorf("registry still names demo:\n%s", e.registry(t))
+	}
+}
+
+func TestUninstallChecksBeforeTheFirstRemoval(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		arg, say string
+		damage   func(t *testing.T, e setupEnv)
+	}{
+		"current is a folder": {"demo", "current", func(t *testing.T, e setupEnv) {
+			current := filepath.Join(e.data, "packs", "demo", "current")
+			if err := os.Rename(current, filepath.Join(t.TempDir(), "current")); err != nil {
+				t.Fatal(err)
+			}
+			writeSetupFile(t, filepath.Join(current, "own"), "mine\n", 0o644)
+		}},
+		"manifest linked out": {"demo", "sync-manifest.yaml", func(t *testing.T, e setupEnv) {
+			manifest := filepath.Join(e.data, "sync-manifest.yaml")
+			moved := filepath.Join(t.TempDir(), "sync-manifest.yaml")
+			if err := os.Rename(manifest, moved); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(moved, manifest); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"ledger key not clean": {"demo", "repo-bindings.yaml", func(t *testing.T, e setupEnv) {
+			writeSetupFile(t, filepath.Join(e.data, "repo-bindings.yaml"),
+				"repos:\n  "+e.repo+"/:\n    demo:\n      version: 1.0.0\n      channel: sideshow-native\n", 0o644)
+		}},
+		"protected folder inside the version": {"demo", "protected", func(t *testing.T, e setupEnv) {
+			dir := e.versionDir("demo", "1.0.0")
+			if err := os.Chmod(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeSetupFile(t, filepath.Join(dir, ".factory", "state"), "x\n", 0o644)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := syncedDemo(t)
+			c.damage(t, e)
+			e.refusedUninstall(t, c.arg, c.say)
+		})
+	}
+}
+
+// On a case-insensitive disk another spelling opens the same folder.
+func TestUninstallRefusesAnotherSpellingOfThePack(t *testing.T) {
+	t.Parallel()
+	e := syncedDemo(t)
+	if !exists(filepath.Join(e.data, "packs", "DEMO")) {
+		t.Skip("the disk tells the two spellings apart")
+	}
+	e.refusedUninstall(t, "DEMO", "spelled demo")
+}
+
+func TestUninstallRefusesSkillsRecordedUnderAnotherConfigFolder(t *testing.T) {
+	t.Parallel()
+	e := syncedDemo(t)
+	other := filepath.Join(t.TempDir(), "other", "skills", "demo-hello")
+	writeSetupFile(t, filepath.Join(other, "SKILL.md"), "x\n", 0o644)
+	e.addSynced(t, other)
+	e.refusedUninstall(t, "demo", other)
+}
+
+func TestUninstallWaitsForTheStoreLock(t *testing.T) {
+	t.Parallel()
+	e := syncedDemo(t)
+	f, err := os.OpenFile(filepath.Join(e.data, ".store.lock"), os.O_CREATE|os.O_RDONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.run(t, "uninstall", "demo", "--yes")
+	}()
+	select {
+	case <-done:
+		t.Errorf("uninstall ran while the store was locked")
+	case <-time.After(3 * time.Second):
+		wantPresent(t, e.versionDir("demo", "1.0.0"))
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	<-done
 }
