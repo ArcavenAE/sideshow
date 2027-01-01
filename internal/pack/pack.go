@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -487,6 +488,10 @@ func Activate(name, version string) error {
 	if err := CheckInStore(versionDir); err != nil {
 		return err
 	}
+	// The registry is written after current, so it is checked before.
+	if err := CheckRegistry(); err != nil {
+		return err
+	}
 	info, err := os.Stat(versionDir)
 	if err != nil || !info.IsDir() {
 		return fmt.Errorf("pack %s version %s is not installed at %s (run 'sideshow list' to see installed versions)", name, version, versionDir)
@@ -587,17 +592,57 @@ func CheckSource(name, sourcePath string) error {
 		return err
 	}
 	// The copy keeps exec bits, so the source answers for the installed tree.
-	// A sibling layout installs _bmad/ at the pack root, and .claude/ as is.
-	installedFrom := func(rel string) string {
-		if hasInstallerSiblingLayout(sourcePath) && !strings.HasPrefix(rel, ".claude/") {
-			return filepath.Join(sourcePath, "_bmad", filepath.FromSlash(rel))
-		}
-		return filepath.Join(sourcePath, filepath.FromSlash(rel))
+	installed, err := installedView(sourcePath)
+	if err != nil {
+		return fmt.Errorf("read source: %w", err)
 	}
-	if _, err := checkExecManifest(sourcePath, sourcePath, installedFrom); err != nil {
+	at := func(rel string) string { return installed[filepath.Clean(filepath.FromSlash(rel))] }
+	if _, err := checkExecManifest(sourcePath, sourcePath, at); err != nil {
 		return err
 	}
 	return nil
+}
+
+// strippedPrefix is the source folder whose contents install at the pack root:
+// _bmad in the installer sibling layout, and none otherwise.
+func strippedPrefix(sourcePath string) string {
+	if hasInstallerSiblingLayout(sourcePath) {
+		return "_bmad"
+	}
+	return ""
+}
+
+// installedRel is where the copy puts the source path rel. ok is false for the
+// stripped folder itself.
+func installedRel(rel, strip string) (dest string, ok bool) {
+	if strip == "" {
+		return rel, true
+	}
+	if rel == strip {
+		return "", false
+	}
+	return strings.TrimPrefix(rel, strip+string(os.PathSeparator)), true
+}
+
+// installedView names, for each path the copy would write, the source path it
+// comes from. A later source path wins, as it does in the copy.
+func installedView(sourcePath string) (map[string]string, error) {
+	strip := strippedPrefix(sourcePath)
+	view := map[string]string{}
+	err := filepath.WalkDir(sourcePath, func(path string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(sourcePath, path)
+		if err != nil {
+			return err
+		}
+		if dest, ok := installedRel(rel, strip); ok {
+			view[dest] = path
+		}
+		return nil
+	})
+	return view, err
 }
 
 // InstallFromLocal installs a pack from a local path and refuses to
@@ -688,9 +733,8 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 	// Sideshow's on-disk pack format expects content at the pack root
 	// (no _bmad/ prefix) — so when the sibling layout is detected, strip
 	// the _bmad/ prefix during copy. .claude/ stays where it is.
-	stripPrefix := ""
-	if hasInstallerSiblingLayout(sourcePath) {
-		stripPrefix = "_bmad"
+	stripPrefix := strippedPrefix(sourcePath)
+	if stripPrefix != "" {
 		fmt.Println("Detected bmad installer-output layout; unifying _bmad/ + .claude/ into pack root.")
 	}
 
@@ -743,7 +787,13 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 	if err := UnfreezeTree(destDir); err != nil {
 		return fmt.Errorf("unlock existing store version %s: %w", destDir, err)
 	}
+	frozen := false
 	defer func() {
+		// finish freezes before it removes the mark; a failure after that
+		// would leave an error with no mark.
+		if frozen {
+			return
+		}
 		if ferr := FreezeTree(destDir); ferr != nil && retErr == nil {
 			retErr = fmt.Errorf("freeze store %s: %w", destDir, ferr)
 		}
@@ -765,14 +815,9 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 		// directory itself (we recurse into its contents) and strip
 		// the _bmad/ prefix from anything inside it. Sibling .claude/
 		// passes through unchanged.
-		if stripPrefix != "" {
-			if relPath == stripPrefix {
-				return nil
-			}
-			sep := string(os.PathSeparator)
-			if strings.HasPrefix(relPath, stripPrefix+sep) {
-				relPath = strings.TrimPrefix(relPath, stripPrefix+sep)
-			}
+		relPath, ok := installedRel(relPath, stripPrefix)
+		if !ok {
+			return nil
 		}
 
 		destPath := filepath.Join(destDir, relPath)
@@ -827,6 +872,7 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 		if err := FreezeTree(destDir); err != nil {
 			return fmt.Errorf("freeze store %s: %w", destDir, err)
 		}
+		frozen = true
 		if err := os.Remove(marker); err != nil {
 			return fmt.Errorf("record the finished install of %s %s: %w", name, version, err)
 		}
@@ -844,7 +890,21 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 	currentLink := filepath.Join(PacksDir(), name, "current")
 	_, curErr := os.Lstat(currentLink)
 	firstInstall := os.IsNotExist(curErr)
+	// An install that stopped after it moved current may have left the
+	// registry without this version; that one is finished, not skipped.
+	unrecorded := false
 	if !activate && !firstInstall {
+		if target, err := os.Readlink(currentLink); err == nil && target == version {
+			reg, err := LoadRegistry()
+			if err != nil {
+				return err
+			}
+			unrecorded = !slices.ContainsFunc(reg.Packs, func(p InstalledPack) bool {
+				return p.Name == name && p.Version == version
+			})
+		}
+	}
+	if !activate && !firstInstall && !unrecorded {
 		fmt.Printf("Installed %d files to %s\n", count, destDir)
 		printUndeclaredNameNote(undeclared, name)
 		fmt.Printf("Not activated: current stays as-is. Run 'sideshow use %s %s' to activate.\n", name, version)
@@ -897,17 +957,24 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 	return finish()
 }
 
-// createMarker makes the mark as a new file, so a link left at its name is
-// replaced and never written through.
+// createMarker leaves a plain mark that is already there. Anything else at its
+// name is replaced by a rename, so a link is never written through and the name
+// is never without a mark.
 func createMarker(path string) error {
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+		return nil
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
 	if err != nil {
 		return err
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return errors.Join(err, os.Remove(f.Name()))
+	}
+	return nil
 }
 
 // refuseLinksIn refuses a version folder that holds a link.
@@ -1058,6 +1125,9 @@ func validatePluginManifest(sourcePath string) error {
 	var manifest map[string]any
 	if err := json.Unmarshal(data, &manifest); err != nil {
 		return fmt.Errorf("parse .claude-plugin/plugin.json: %w", err)
+	}
+	if manifest == nil {
+		return errors.New(".claude-plugin/plugin.json is null, not a JSON object")
 	}
 	return nil
 }

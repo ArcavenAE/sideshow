@@ -121,7 +121,9 @@ ledger, each source (verifying a signed release unpacks it to temporary
 storage) and, where activation is asked for, everything `enable` checks before it
 writes. What can still fail is the writing itself, which `--dry-run` does not
 try. An install that did not finish, or is still running, is refused with the `sideshow install
---force` command that writes over it; `setup` never does that by itself. A repo
+--force` command that writes over it; `setup` never does that by itself. Only
+`setup` reads the unfinished mark: `list`, `use`, `enable` and `doctor` do not
+report it, so run `setup` after an install that failed. A repo
 recorded as enabled is refused when recorded files are missing (a fresh clone
 at a used path) or when it was enabled at scope `project`. Libraries are not
 installed by `setup`.

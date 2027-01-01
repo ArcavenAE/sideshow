@@ -770,3 +770,28 @@ func TestSetupRecoversAnInstallStoppedAtTheRegistry(t *testing.T) {
 	wantExit(t, code, out, true)
 	wantText(t, out, "vsdd-factory", rc1)
 }
+
+// A checkout without git on PATH may still track the file, so it is refused.
+func TestSetupRefusesACheckoutWhenGitIsNotInstalled(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	e.trackedLocalSettings(t)
+	src := pluginSource(t, rc1)
+	cmd := exec.Command(e.bin, "setup", "--from", "vsdd-factory="+src)
+	cmd.Dir = e.repo
+	cmd.Env = []string{
+		"HOME=" + e.home,
+		"SIDESHOW_HOME=" + e.data,
+		"CLAUDE_CONFIG_DIR=" + filepath.Join(e.home, ".claude"),
+		"PATH=" + t.TempDir(),
+	}
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Errorf("setup succeeded, want a refusal")
+	}
+	wantText(t, string(out), "cannot tell whether git tracks")
+	if e.installed(rc1) {
+		t.Errorf("a refused setup installed the pack")
+	}
+}

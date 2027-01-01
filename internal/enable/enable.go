@@ -121,25 +121,62 @@ func checkOwnLocalSettings(repoDir string) error {
 	return nil
 }
 
-// checkUntrackedLocalSettings refuses local settings that git tracks. Outside
-// a git checkout, or without git, there is nothing to commit them to.
+// checkUntrackedLocalSettings refuses local settings that git tracks, and a
+// checkout where git cannot say. With no .git above there is no checkout to
+// commit them to.
 func checkUntrackedLocalSettings(repoDir string) error {
 	local := settingsFile(repoDir, bindings.ScopeLocal)
 	real, err := filepath.EvalSymlinks(local)
 	if err != nil {
 		real = local
 	}
-	cmd := exec.Command("git", "-C", filepath.Dir(real), "ls-files", "--error-unmatch", "--", filepath.Base(real))
+	// git needs a folder that exists to start from; the file may be tracked
+	// while its folder is not in the working tree.
+	dir := filepath.Dir(real)
+	for dir != filepath.Dir(dir) {
+		if _, err := os.Stat(dir); err == nil {
+			break
+		}
+		dir = filepath.Dir(dir)
+	}
+	if !inCheckout(dir) {
+		return nil
+	}
+	rel, err := filepath.Rel(dir, real)
+	if err != nil {
+		return fmt.Errorf("cannot tell whether git tracks %s: %w", local, err)
+	}
+	cmd := exec.Command("git", "-C", dir, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel)
 	// An inherited GIT_DIR or index would answer for another repo.
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "GIT_") {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
-	if cmd.Run() == nil {
+	err = cmd.Run()
+	if err == nil {
 		return fmt.Errorf("%s is tracked by git, so this machine's paths would be committed; run 'git rm --cached %s', add it to .gitignore, then run this again", local, real)
 	}
-	return nil
+	// Exit 1 is git's answer that it does not track the path.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return nil
+	}
+	return fmt.Errorf("cannot tell whether git tracks %s (%w); make 'git -C %s ls-files' work, then run this again", local, err, dir)
+}
+
+// inCheckout reports whether dir or a folder above it holds a .git entry.
+func inCheckout(dir string) bool {
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }
 
 // Enable activates a pack in one repo. The pipeline: activation gate,
