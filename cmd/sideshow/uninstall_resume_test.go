@@ -36,7 +36,7 @@ func TestUninstallFinishesAfterAStopPastTheVersionFolder(t *testing.T) {
 			}
 			lock := filepath.Join(e.data, ".registry.lock")
 			moveAway(t, lock)
-			if err := os.Mkdir(lock, 0o755); err != nil {
+			if err := os.Symlink(filepath.Join(t.TempDir(), "absent", "lock"), lock); err != nil {
 				t.Fatal(err)
 			}
 			out, code := e.run(t, "uninstall", arg, "--yes")
