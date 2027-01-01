@@ -69,6 +69,9 @@ type ManifestEntry struct {
 	Version string `yaml:"version"`
 	Kind    string `yaml:"kind"`
 	Path    string `yaml:"path"`
+	// Digest is what sync left at Path, when all of it was sync's own.
+	// Without one a stale entry is kept.
+	Digest string `yaml:"digest,omitempty"`
 }
 
 // manifestPath returns the sync-manifest location inside the sideshow
@@ -134,10 +137,12 @@ func saveManifestWith(entries []ManifestEntry, complete *bool, failed []FailedBi
 
 // reconcile removes artifacts recorded in the previous manifest that are
 // absent from the current sync set, then persists the current set. The
-// manifest is a plain file that can be edited by hand, so a recorded path is removed only when
-// checkStalePath accepts it; one it refuses is left, named and no longer
-// recorded. Returns the manifest entries it removed, so the caller can name
-// what stopped resolving (aae-orc-86yp6).
+// manifest is a plain file that can be edited by hand, so a recorded path is
+// removed only when checkStalePath accepts it and it still holds what sync
+// left there. Anything else is left, named and no longer recorded. An entry
+// whose removal fails stays recorded, for the next sync to try again, and is
+// reported in the error. Returns the manifest entries it removed, so the
+// caller can name what stopped resolving (aae-orc-86yp6).
 func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 	prev, err := loadManifest()
 	if err != nil {
@@ -158,7 +163,7 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 		}
 	}
 
-	var removed []ManifestEntry
+	var removed, failed []ManifestEntry
 	for _, e := range prev.Entries {
 		if _, ok := currentPaths[e.Path]; ok {
 			continue
@@ -178,15 +183,38 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: %v\n", e.Path, err)
 			continue
 		}
-		if rmErr := os.RemoveAll(e.Path); rmErr != nil {
-			fmt.Fprintf(os.Stderr, "warning: remove stale %s: %v\n", e.Path, rmErr)
+		if e.Digest == "" {
+			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: there is no record of what it held\n", e.Path)
 			continue
 		}
-		removed = append(removed, e)
+		gone, err := removeEntry(e.Path, func(at string) bool {
+			digest, err := entryDigest(at)
+			return err == nil && digest == e.Digest
+		})
+		var protected *preserve.ErrProtected
+		switch {
+		case errors.As(err, &protected):
+			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: %v\n", e.Path, err)
+		case err != nil:
+			fmt.Fprintf(os.Stderr, "warning: remove stale %s: %v\n", e.Path, err)
+			// A removal can stop part-way; what is left is recorded as it
+			// is now.
+			if digest, derr := entryDigest(e.Path); derr == nil {
+				e.Digest = digest
+			}
+			failed = append(failed, e)
+		case !gone:
+			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: it is not what sync left there\n", e.Path)
+		default:
+			removed = append(removed, e)
+		}
 	}
 
-	if err := saveManifest(current); err != nil {
+	if err := saveManifest(append(slices.Clone(failed), current...)); err != nil {
 		return removed, err
+	}
+	if len(failed) > 0 {
+		return removed, fmt.Errorf("%d stale entries could not be removed; they stay recorded and the next sync tries again", len(failed))
 	}
 	return removed, nil
 }

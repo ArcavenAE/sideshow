@@ -33,5 +33,6 @@ func writeWithSourceMode(target string, data []byte, srcPath string) error {
 	if err := os.WriteFile(target, data, mode); err != nil {
 		return err
 	}
+	noteFile(target, data)
 	return os.Chmod(target, mode)
 }

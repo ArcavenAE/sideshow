@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -44,7 +45,9 @@ func mustLink(t *testing.T, target, path string) {
 // no longer writes it.
 func reconcileStale(t *testing.T, kind, path string, removals int) {
 	t.Helper()
-	if err := saveManifest([]ManifestEntry{{Pack: "demo", Version: "1.0.0", Kind: kind, Path: path}}); err != nil {
+	// A true digest, so that only the check under test can keep the entry.
+	digest, _ := entryDigest(path)
+	if err := saveManifest([]ManifestEntry{{Pack: "demo", Version: "1.0.0", Kind: kind, Path: path, Digest: digest}}); err != nil {
 		t.Fatal(err)
 	}
 	removed, err := reconcile(nil)
@@ -54,6 +57,24 @@ func reconcileStale(t *testing.T, kind, path string, removals int) {
 	// This is the list sync prints as removed.
 	if len(removed) != removals {
 		t.Errorf("reported %d removal(s), want %d: %v", len(removed), removals, removed)
+	}
+	// Removed or left, a stale entry is no longer recorded.
+	wantRecorded(t)
+}
+
+// wantRecorded reads the record back and wants exactly these paths in it.
+func wantRecorded(t *testing.T, paths ...string) {
+	t.Helper()
+	m, err := loadManifest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range m.Entries {
+		got = append(got, e.Path)
+	}
+	if !slices.Equal(got, paths) {
+		t.Errorf("recorded = %q, want %q", got, paths)
 	}
 }
 
@@ -97,6 +118,12 @@ func TestReconcileRemovesOnlyAnEntryDirectlyInATargetFolder(t *testing.T) {
 			mustLink(t, protected, filepath.Join(e.config, "skills"))
 			return filepath.Join(e.config, "skills", "old"), filepath.Join(protected, "old", "SKILL.md")
 		},
+		"skills folder in protected state, another case": func(t *testing.T, e staleEnv) (string, string) {
+			protected := filepath.Join(e.outside, ".Factory", "skills")
+			mustWrite(t, filepath.Join(protected, "old", "SKILL.md"))
+			mustLink(t, protected, filepath.Join(e.config, "skills"))
+			return filepath.Join(e.config, "skills", "old"), filepath.Join(protected, "old", "SKILL.md")
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newStaleEnv(t)
@@ -105,8 +132,17 @@ func TestReconcileRemovesOnlyAnEntryDirectlyInATargetFolder(t *testing.T) {
 			if filepath.Ext(recorded) == ".md" {
 				kind = "markdown-command"
 			}
-			reconcileStale(t, kind, recorded, 0)
+			// The reason is asked for too: an entry is also kept when its
+			// record has no digest, which would hide a missing path check.
+			reason := "it is not a clean absolute path directly in "
+			if strings.HasPrefix(name, "skills folder in protected state") {
+				reason = "protected user state"
+			}
+			out := captureStderr(t, func() { reconcileStale(t, kind, recorded, 0) })
 			wantKept(t, survivor)
+			if !strings.Contains(out, reason) {
+				t.Errorf("the warning does not say %q: %q", reason, out)
+			}
 		})
 	}
 }
@@ -187,7 +223,8 @@ func TestReconcileKeepsAnEntryThisSyncWroteUnderAnotherCase(t *testing.T) {
 	if !oneFolder {
 		mustWrite(t, filepath.Join(before, "SKILL.md"))
 	}
-	if err := saveManifest([]ManifestEntry{{Pack: "demo", Version: "1.0.0", Kind: "skill-dir", Path: before}}); err != nil {
+	digest, _ := entryDigest(before)
+	if err := saveManifest([]ManifestEntry{{Pack: "demo", Version: "1.0.0", Kind: "skill-dir", Path: before, Digest: digest}}); err != nil {
 		t.Fatal(err)
 	}
 	removed, err := reconcile([]ManifestEntry{{Pack: "demo", Version: "1.1.0", Kind: "skill-dir", Path: now}})
@@ -204,4 +241,5 @@ func TestReconcileKeepsAnEntryThisSyncWroteUnderAnotherCase(t *testing.T) {
 		t.Errorf("reported %d removal(s), want %d: %v", len(removed), want, removed)
 	}
 	wantKept(t, filepath.Join(now, "SKILL.md"))
+	wantRecorded(t, now)
 }

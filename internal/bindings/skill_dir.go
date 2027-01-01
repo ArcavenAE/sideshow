@@ -110,6 +110,7 @@ func (b *SkillDirBinding) syncSkillTree(src, dst string) (wrote bool, err error)
 		target := filepath.Join(dst, rel)
 
 		if d.IsDir() {
+			noteDir(target)
 			return os.MkdirAll(target, 0o755)
 		}
 

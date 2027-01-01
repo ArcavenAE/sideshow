@@ -100,12 +100,16 @@ func PlanPackRemoval(name string, versions []string, all bool) (_ *PackRemoval, 
 		} else if err != nil {
 			return nil, fmt.Errorf("nothing was removed: check %s: %w", e.Path, err)
 		}
-		if why := r.cannotShow(e); why != "" {
+		if why := r.cannotShow(e, e.Path); why != "" {
 			r.Keep = append(r.Keep, KeptEntry{Path: e.Path, Reason: why})
 			continue
 		}
 		if err := preserve.Check(e.Path); err != nil {
 			return nil, fmt.Errorf("nothing was removed: %w", err)
+		}
+		if err := pack.CheckTreeUnprotected(e.Path); err != nil {
+			r.Keep = append(r.Keep, KeptEntry{Path: e.Path, Reason: err.Error()})
+			continue
 		}
 		r.Remove = append(r.Remove, e)
 	}
@@ -201,9 +205,9 @@ func (r *PackRemoval) render() (err error) {
 	return nil
 }
 
-// cannotShow says why sideshow cannot show that it wrote what is at e.Path,
-// or "" when what is there is what sync writes.
-func (r *PackRemoval) cannotShow(e ManifestEntry) string {
+// cannotShow says why sideshow cannot show that it wrote what is at at, where
+// e.Path is on disk, or "" when what is there is what sync writes.
+func (r *PackRemoval) cannotShow(e ManifestEntry, at string) string {
 	if r.others[e.Path] {
 		return "another pack also records it"
 	}
@@ -227,7 +231,7 @@ func (r *PackRemoval) cannotShow(e ManifestEntry) string {
 	}
 	if filepath.Dir(e.Path) == parent {
 		for _, w := range want {
-			if sameAsWritten(w, e.Path) {
+			if sameAsWritten(w, at) {
 				return ""
 			}
 		}
@@ -274,15 +278,19 @@ func (r *PackRemoval) Apply() ([]KeptEntry, error) {
 		if err := checkRecordedPath(e.Path); err != nil {
 			return changed, err
 		}
-		if why := r.cannotShow(e); why != "" {
-			changed = append(changed, KeptEntry{Path: e.Path, Reason: why})
+		if _, err := os.Lstat(e.Path); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err := preserve.Check(e.Path); err != nil {
+		var why string
+		gone, err := removeEntry(e.Path, func(at string) bool {
+			why = r.cannotShow(e, at)
+			return why == ""
+		})
+		if err != nil {
 			return changed, err
 		}
-		if err := os.RemoveAll(e.Path); err != nil {
-			return changed, fmt.Errorf("remove %s: %w", e.Path, err)
+		if !gone {
+			changed = append(changed, KeptEntry{Path: e.Path, Reason: why})
 		}
 	}
 	return changed, r.dropRecords()

@@ -115,6 +115,7 @@ func copyTree(src, dst string) (wrote bool, err error) {
 		target := filepath.Join(dst, rel)
 
 		if d.IsDir() {
+			noteDir(target)
 			return os.MkdirAll(target, 0o755)
 		}
 		data, err := os.ReadFile(path)
