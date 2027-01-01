@@ -504,9 +504,16 @@ func (p *uninstallPlan) print() {
 	}
 	if p.all {
 		fmt.Printf("  %s and %s, each only if empty\n", p.packDir, p.boundParent())
-		fmt.Printf("  the registry entry for %s\n", p.name)
+		fmt.Printf("  the registry entry and the sync manifest records for %s\n", p.name)
 	} else {
 		fmt.Printf("  the registry's tree hash and the sync manifest records for %s\n", strings.Join(p.versions, ", "))
+	}
+	for _, v := range p.versions {
+		for _, tree := range []string{filepath.Join(p.packDir, v), bindings.BoundVariantDir(p.name, v)} {
+			if _, err := os.Lstat(pack.ListPath(tree)); err == nil {
+				fmt.Printf("  %s (file list, once its folder is gone)\n", pack.ListPath(tree))
+			}
+		}
 	}
 	for _, path := range p.unlisted {
 		fmt.Printf("would leave: %s (no record that sideshow wrote it as it is)\n", path)

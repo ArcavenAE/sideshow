@@ -165,6 +165,11 @@ func (r *PackRemoval) render() (err error) {
 	}()
 	for i, v := range r.versions {
 		path := filepath.Join(pack.PacksDir(), r.name, v)
+		// A stopped run can leave a version with no folder. Nothing renders
+		// for it, so its skills and commands are kept and named.
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		found, err := DiscoverBindings(pack.InstalledPack{Name: r.name, Version: v, Path: path})
 		if errors.Is(err, ErrPluginLayout) {
 			continue

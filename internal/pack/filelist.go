@@ -104,7 +104,11 @@ func CheckListPath(tree string) error {
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("%s is a link", path)
 	}
-	return preserve.Check(path)
+	real, err := OnDisk(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("resolve the folder of %s: %w", path, err)
+	}
+	return preserve.Check(filepath.Join(real, filepath.Base(path)))
 }
 
 // ReadFileList returns the list of tree and whether there is one.
@@ -119,7 +123,7 @@ func ReadFileList(tree string) (map[string]string, bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("read file list: %w", err)
 	}
-	const again = "move it aside, then run 'sideshow install <pack> --from <source> --force'"
+	const again = "move it aside, then run the same command again"
 	var l fileList
 	if err := yaml.Unmarshal(data, &l); err != nil {
 		return nil, false, fmt.Errorf("parse %s: %w; %s", ListPath(tree), err, again)

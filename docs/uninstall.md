@@ -40,7 +40,9 @@ kept and named. It refuses the active version while other versions remain; run
 
 A run that stops part way is finished by running the same command again. A
 skill folder that was only half removed no longer matches what sync writes, so
-it is kept and named.
+it is kept and named. A run that stops after the last mark is gone and before
+the empty pack folder goes can leave that folder and its `bound/` folder
+empty.
 
 ## Versions installed by an older sideshow
 
@@ -51,8 +53,11 @@ other file. A library, which `--force` does not accept, is removed if it still
 matches its recorded tree hash. A rendered copy with no list is kept and named.
 
 If the source of such a version is gone, remove its folder by hand, then run
-`sideshow uninstall <pack>`. A file list that is damaged or belongs to another
-folder is refused: move it aside, then run `install --force` as above.
+`sideshow uninstall <pack>`. That version's file list under `filelists/` and
+its rendered copy under `bound/` can stay behind.
+
+A file list that is damaged or belongs to another folder is refused when the
+folder it lists is still there: move it aside, then run the same command again.
 
 After `uninstall <pack>@<version>`, a version folder that kept files can still
 look like a version to `use` and `list`.
@@ -76,8 +81,9 @@ Before the first removal, it refuses and names the path when:
   custom or output tree (a pack installed from the root of a checkout has
   `.git`; remove that one by hand);
 - `current` would be removed and is not a link;
-- a file list is a link, is not at its own place under `filelists/`, is
-  damaged or belongs to another folder;
+- a file list is a link or is not at its own place under `filelists/`, or the
+  folder it lists is still there and the list is damaged or belongs to another
+  folder;
 - a version with files has no file list (see above);
 - `repo-bindings.yaml` has a row that cannot be matched to a repo, or whose
   version and store path do not agree;

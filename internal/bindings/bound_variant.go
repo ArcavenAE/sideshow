@@ -64,6 +64,14 @@ func RenderBoundVariant(storeRoot string, inv *PluginInventory, packName, prefix
 		if err := pack.CheckInStore(destDir); err != nil {
 			return nil, err
 		}
+	} else {
+		parent, err := pack.OnDisk(filepath.Dir(destDir))
+		if err != nil {
+			return nil, fmt.Errorf("resolve the folder of %s: %w", destDir, err)
+		}
+		if err := preserve.Check(filepath.Join(parent, filepath.Base(destDir))); err != nil {
+			return nil, err
+		}
 	}
 	if err := pack.CheckListPath(destDir); err != nil {
 		return nil, err
