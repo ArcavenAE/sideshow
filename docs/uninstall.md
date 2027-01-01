@@ -98,7 +98,7 @@ system without the lock, they refuse.
 
 | Residue | Where | Note |
 |---|---|---|
-| Read permission for the store | `permissions.allow` in `~/.claude/settings.json` or a project's `.claude/settings.json` | One entry covers every pack. Remove it only after the last pack is gone. |
+| Read permission for the store | `permissions.allow` in `~/.claude/settings.json` or a project's `.claude/settings.local.json` | One entry covers every pack. When the last pack goes, `uninstall` asks about your settings file and the current folder's, with `--yes` too; only `y` removes it. Other projects' files are yours to edit. |
 | Custom-skill source registrations | `sideshow project unregister <pack> --repo <path>` | Run before uninstalling, per repo that ran `project init`. |
 | Files from `project init` or `init --scope project` | in each repo, for example `_<pack>/` and `.gitignore` markers | `_<pack>-custom/` and `_<pack>-output/` are your work. Keep them. |
 | Factory state | `.factory/` in each repo | Your work. Keep it. |

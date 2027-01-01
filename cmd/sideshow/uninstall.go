@@ -14,6 +14,8 @@ import (
 	"github.com/ArcavenAE/sideshow/internal/bindings"
 	"github.com/ArcavenAE/sideshow/internal/ledger"
 	"github.com/ArcavenAE/sideshow/internal/pack"
+	"github.com/ArcavenAE/sideshow/internal/permissions"
+	"github.com/ArcavenAE/sideshow/internal/repopath"
 	"github.com/ArcavenAE/sideshow/internal/treehash"
 )
 
@@ -45,8 +47,6 @@ type uninstallPlan struct {
 	boundDirs []storeTree
 	// markers are left by installs and removals that did not finish.
 	markers []string
-	// gone are versions with no folder left, whose records remain.
-	gone []string
 	// unlisted are paths sideshow leaves: it has no record of writing them.
 	unlisted []string
 	// keptDirs are folders in the pack's store folder that are not versions.
@@ -88,33 +88,65 @@ func runUninstall(args []string) error {
 	if err != nil {
 		return err
 	}
+	wholePack, err := uninstallUnderLock(opts)
+	if err != nil || !wholePack {
+		return err
+	}
+	// Asked after the store lock is released, so that no one else waits on it.
+	return offerAfterLastPack()
+}
+
+// uninstallUnderLock does the listing and the removal, and reports whether
+// every version of the pack was removed.
+func uninstallUnderLock(opts *uninstallOptions) (bool, error) {
 	unlock, err := pack.LockStore()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer unlock()
 	plan, err := planUninstall(opts)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer plan.bindings.Close()
 	plan.print()
 	if opts.dryRun {
-		return nil
+		return false, nil
 	}
 	if !opts.yes {
-		return fmt.Errorf("nothing was removed; run again with --yes to remove the list above")
+		return false, fmt.Errorf("nothing was removed; run again with --yes to remove the list above")
 	}
 	if err := plan.apply(); err != nil {
-		return err
+		return false, err
 	}
 	fmt.Println(strings.TrimSpace(fmt.Sprintf("uninstalled %s %s", plan.name, strings.Join(plan.versions, ", "))))
 	if plan.all {
-		fmt.Println("Left in place, because sideshow does not record that it added them: Claude Code Read permissions for the store,")
-		fmt.Println("custom-skill source registrations, and files that 'project init' or 'init --scope project' put in repos.")
-		fmt.Println("See docs/uninstall.md.")
+		fmt.Println("Left in place, because sideshow does not record that it added them: custom-skill source registrations,")
+		fmt.Println("files that 'project init' or 'init --scope project' put in repos, and Claude Code Read permissions for")
+		fmt.Println("the store (asked about once no pack is left). See docs/uninstall.md.")
 	}
-	return nil
+	return plan.all, nil
+}
+
+// offerAfterLastPack offers to remove the store's Read rule from the user
+// settings and this folder's settings, once the registry has no pack left.
+func offerAfterLastPack() error {
+	packs, err := pack.List()
+	if err != nil {
+		return fmt.Errorf("the pack is uninstalled, but the registry could not be read: %w", err)
+	}
+	if len(packs) > 0 {
+		return nil
+	}
+	files := []string{permissions.SettingsPath(permissions.ScopeUser, ".")}
+	project := permissions.SettingsPath(permissions.ScopeProject, ".")
+	// The folder's own settings file may not lead out of the folder.
+	if _, err := repopath.Resolve(".", project, nil); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %s not checked for the permission: %v\n", project, err)
+	} else {
+		files = append(files, project)
+	}
+	return offerPermissionRemoval(os.Stdin, os.Stdout, stdinIsTerminal(), pack.PacksDir(), files)
 }
 
 // checkSpelling refuses a pack name that reaches a store folder spelled
@@ -322,9 +354,8 @@ func planUninstall(opts *uninstallOptions) (*uninstallPlan, error) {
 				return nil, fmt.Errorf("nothing was removed: %w", err)
 			}
 		}
-		if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
-			plan.gone = append(plan.gone, v)
-		} else {
+		// A stopped run can leave a version with no folder, and only records.
+		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
 			tree, err := planStoreTree(opts.name, v, dir, entry)
 			if err != nil {
 				return nil, err

@@ -74,7 +74,10 @@ func TestOfferPermissionRemoval(t *testing.T) {
 				if got := allowRules(t, file); !slices.Equal(got, []string{"Bash(ls)"}) {
 					t.Errorf("rules left = %v, want only the user's own", got)
 				}
-				if data, err := os.ReadFile(file); err != nil || !strings.Contains(string(data), `"model": "x"`) {
+				var rest struct {
+					Model string `json:"model"`
+				}
+				if data, err := os.ReadFile(file); err != nil || json.Unmarshal(data, &rest) != nil || rest.Model != "x" {
 					t.Errorf("the rest of the file did not survive: %s %v", data, err)
 				}
 				return

@@ -138,7 +138,8 @@ func (s *ClaudeSettings) RemoveReadPermission(readPath string) bool {
 		return false
 	}
 
-	var filtered []any
+	// Empty, not nil: a list with nothing left stays a list in the file.
+	filtered := []any{}
 	removed := false
 	for _, v := range allow {
 		if str, ok := v.(string); ok && str == perm {
