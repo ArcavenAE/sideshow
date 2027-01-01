@@ -164,3 +164,12 @@ func TestReconcileWarnsAboutAPathItCannotExamine(t *testing.T) {
 		t.Errorf("nothing was said about the path: %q", out)
 	}
 }
+
+// An entry that is already gone is passed over without a word.
+func TestReconcileSaysNothingAboutAPathAlreadyGone(t *testing.T) {
+	e := newStaleEnv(t)
+	gone := filepath.Join(e.config, "skills", "gone")
+	if out := captureStderr(t, func() { reconcileStale(t, "skill-dir", gone, 0) }); out != "" {
+		t.Errorf("warned about a path that is already gone: %q", out)
+	}
+}

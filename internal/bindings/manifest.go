@@ -1,7 +1,9 @@
 package bindings
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -131,7 +133,7 @@ func saveManifestWith(entries []ManifestEntry, complete *bool, failed []FailedBi
 
 // reconcile removes artifacts recorded in the previous manifest that are
 // absent from the current sync set, then persists the current set. The
-// manifest is a file anyone can edit, so a recorded path is removed only when
+// manifest is a plain file that can be edited by hand, so a recorded path is removed only when
 // checkStalePath accepts it; one it refuses is left, named and no longer
 // recorded. Returns the manifest entries it removed, so the caller can name
 // what stopped resolving (aae-orc-86yp6).
@@ -151,8 +153,11 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 		if _, ok := currentPaths[e.Path]; ok {
 			continue
 		}
-		if _, statErr := os.Lstat(e.Path); statErr != nil {
+		if _, statErr := os.Lstat(e.Path); errors.Is(statErr, fs.ErrNotExist) {
 			continue // already gone
+		} else if statErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: %v\n", e.Path, statErr)
+			continue
 		}
 		if err := checkStalePath(e.Path); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: %v\n", e.Path, err)
@@ -176,7 +181,7 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 func checkStalePath(path string) error {
 	parent, ok := targetFolder(path)
 	if !ok {
-		return fmt.Errorf("it is not an entry directly in %s or %s", claudeSkillsDir(), claudeCommandsDir())
+		return fmt.Errorf("it is not a clean absolute path directly in %s or %s", claudeSkillsDir(), claudeCommandsDir())
 	}
 	if err := checkPhysical(parent, path); err != nil {
 		return err
