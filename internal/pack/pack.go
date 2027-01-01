@@ -785,6 +785,10 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 			)
 		}
 	}
+	// A list that cannot be trusted stops the install before it writes.
+	if _, _, err := ReadFileList(destDir); err != nil {
+		return err
+	}
 	// The copy writes through a link, and an install never makes one.
 	if err := refuseLinksIn(destDir); err != nil {
 		return err

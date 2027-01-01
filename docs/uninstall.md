@@ -50,6 +50,13 @@ files the source also has, so your edits to those are lost, and it keeps every
 other file. A library, which `--force` does not accept, is removed if it still
 matches its recorded tree hash. A rendered copy with no list is kept and named.
 
+If the source of such a version is gone, remove its folder by hand, then run
+`sideshow uninstall <pack>`. A file list that is damaged or belongs to another
+folder is refused: move it aside, then run `install --force` as above.
+
+After `uninstall <pack>@<version>`, a version folder that kept files can still
+look like a version to `use` and `list`.
+
 Skills synced by an older sideshow that differ from what this one writes are
 kept. Run `sideshow commands sync` first if the list shows skills you did not
 edit. A custom skill whose source holds a link is kept for the same reason.
@@ -69,6 +76,9 @@ Before the first removal, it refuses and names the path when:
   custom or output tree (a pack installed from the root of a checkout has
   `.git`; remove that one by hand);
 - `current` would be removed and is not a link;
+- a file list is a link, is not at its own place under `filelists/`, is
+  damaged or belongs to another folder;
+- a version with files has no file list (see above);
 - `repo-bindings.yaml` has a row that cannot be matched to a repo, or whose
   version and store path do not agree;
 - the pack name is spelled differently from its store folder.

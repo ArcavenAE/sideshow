@@ -318,6 +318,9 @@ func planUninstall(opts *uninstallOptions) (*uninstallPlan, error) {
 			if err := checkTree(d); err != nil {
 				return nil, err
 			}
+			if err := pack.CheckListPath(d); err != nil {
+				return nil, fmt.Errorf("nothing was removed: %w", err)
+			}
 		}
 		if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 			plan.gone = append(plan.gone, v)
@@ -578,16 +581,21 @@ func (p *uninstallPlan) tidy() error {
 		if err != nil {
 			return err
 		}
-		paths := []string{marker}
+		// The lists first and the mark last: a run that stops between them
+		// still finds the version.
 		for _, tree := range []string{filepath.Join(p.packDir, v), bindings.BoundVariantDir(p.name, v)} {
-			if _, err := os.Lstat(tree); errors.Is(err, fs.ErrNotExist) {
-				paths = append(paths, pack.ListPath(tree))
+			if _, err := os.Lstat(tree); !errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err := pack.CheckListPath(tree); err != nil {
+				return err
+			}
+			if err := os.Remove(pack.ListPath(tree)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("remove %s: %w", pack.ListPath(tree), err)
 			}
 		}
-		for _, path := range paths {
-			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("remove %s: %w", path, err)
-			}
+		if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", marker, err)
 		}
 	}
 	if !p.all {

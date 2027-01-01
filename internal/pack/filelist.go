@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/ArcavenAE/sideshow/internal/atomicfile"
+	"github.com/ArcavenAE/sideshow/internal/preserve"
 	"gopkg.in/yaml.v3"
 )
 
@@ -75,8 +76,42 @@ func RecordTree(tree string) (map[string]string, error) {
 	return list, err
 }
 
+// fileList is the stored form. Tree names the folder the list belongs to, so a
+// list copied from another folder claims nothing.
+type fileList struct {
+	Schema int               `yaml:"schema"`
+	Tree   string            `yaml:"tree"`
+	Files  map[string]string `yaml:"files"`
+}
+
+// treeName is the store-relative path of tree, or its own path outside it.
+func treeName(tree string) string {
+	rel, err := filepath.Rel(SideshowDir(), tree)
+	if err != nil || !filepath.IsLocal(rel) {
+		return filepath.ToSlash(tree)
+	}
+	return filepath.ToSlash(rel)
+}
+
+// CheckListPath refuses a list that is not at its own place on disk, since a
+// read, write or removal would follow the link. Callers run it before each.
+func CheckListPath(tree string) error {
+	path := ListPath(tree)
+	if filepath.IsLocal(filepath.FromSlash(treeName(tree))) {
+		return CheckInStore(path)
+	}
+	// A tree a caller placed outside the store: the list beside it.
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a link", path)
+	}
+	return preserve.Check(path)
+}
+
 // ReadFileList returns the list of tree and whether there is one.
 func ReadFileList(tree string) (map[string]string, bool, error) {
+	if err := CheckListPath(tree); err != nil {
+		return nil, false, err
+	}
 	data, err := os.ReadFile(ListPath(tree))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
@@ -84,16 +119,26 @@ func ReadFileList(tree string) (map[string]string, bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("read file list: %w", err)
 	}
-	list := map[string]string{}
-	if err := yaml.Unmarshal(data, &list); err != nil {
-		return nil, false, fmt.Errorf("parse %s: %w", ListPath(tree), err)
+	const again = "move it aside, then run 'sideshow install <pack> --from <source> --force'"
+	var l fileList
+	if err := yaml.Unmarshal(data, &l); err != nil {
+		return nil, false, fmt.Errorf("parse %s: %w; %s", ListPath(tree), err, again)
 	}
-	return list, true, nil
+	if l.Schema != 1 || l.Tree != treeName(tree) {
+		return nil, false, fmt.Errorf("%s does not belong to %s; %s", ListPath(tree), tree, again)
+	}
+	if l.Files == nil {
+		l.Files = map[string]string{}
+	}
+	return l.Files, true, nil
 }
 
 // WriteFileList saves the list of tree.
 func WriteFileList(tree string, list map[string]string) error {
-	data, err := yaml.Marshal(list)
+	if err := CheckListPath(tree); err != nil {
+		return err
+	}
+	data, err := yaml.Marshal(fileList{Schema: 1, Tree: treeName(tree), Files: list})
 	if err != nil {
 		return fmt.Errorf("marshal file list: %w", err)
 	}

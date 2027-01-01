@@ -74,7 +74,7 @@ func PlanPackRemoval(name string, versions []string, all bool) (_ *PackRemoval, 
 			continue
 		}
 		if err := checkRecordedPath(e.Path); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("nothing was removed: %w", err)
 		}
 		taken = append(taken, e)
 	}
@@ -122,7 +122,7 @@ func checkRecordedPath(path string) error {
 			return checkPhysical(parent, path)
 		}
 	}
-	return fmt.Errorf("nothing was removed: the sync manifest records %s, which is not an entry directly in %s or %s.\n"+
+	return fmt.Errorf("the sync manifest records %s, which is not an entry directly in %s or %s.\n"+
 		"If sync ran with another CLAUDE_CONFIG_DIR, run uninstall again with that value. "+
 		"'sideshow commands sync' rewrites the record for this one and leaves the files under the other folder",
 		path, skills, commands)
@@ -136,10 +136,10 @@ func checkPhysical(parent, path string) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("nothing was removed: resolve %s: %w", parent, err)
+		return fmt.Errorf("resolve %s: %w", parent, err)
 	}
 	if err := preserve.Check(filepath.Join(real, filepath.Base(path))); err != nil {
-		return fmt.Errorf("nothing was removed: %s leads to %s: %w", parent, real, err)
+		return fmt.Errorf("%s leads to %s: %w", parent, real, err)
 	}
 	return nil
 }

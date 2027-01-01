@@ -65,6 +65,9 @@ func RenderBoundVariant(storeRoot string, inv *PluginInventory, packName, prefix
 			return nil, err
 		}
 	}
+	if err := pack.CheckListPath(destDir); err != nil {
+		return nil, err
+	}
 	if err := os.RemoveAll(destDir); err != nil {
 		return nil, fmt.Errorf("clear bound variant dir: %w", err)
 	}

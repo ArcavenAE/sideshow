@@ -115,5 +115,6 @@ func TestUninstallRefusesAFileListOfAnotherVersion(t *testing.T) {
 	out, code := e.run(t, "uninstall", "demo@1.0.0", "--yes")
 	wantExit(t, code, out, false)
 	wantText(t, out, "does not belong", "--force")
-	wantPresent(t, e.versionDir("demo", "1.0.0"))
+	// A file the two versions share: the folder alone would stay either way.
+	wantPresent(t, filepath.Join(e.versionDir("demo", "1.0.0"), ".claude", "skills", "demo-hello", "SKILL.md"))
 }
