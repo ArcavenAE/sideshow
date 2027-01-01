@@ -42,6 +42,8 @@ Usage:
   sideshow use <pack> <version>           Activate an installed version + sync bindings
   sideshow setup [--repo <path>] [--from <pack>=<path>]... [--dry-run] [--allow-outside <path>]...
                                           Install and enable what the repo's sideshow.lock declares
+  sideshow uninstall <pack>[@<version>] [--yes] [--dry-run]
+                                          List, then remove, what install and sync wrote for a pack
   sideshow list                           List installed packs (all versions, active marked)
   sideshow commands sync                  Sync commands + skills bindings (pack content
                                           and registered _<pack>-custom/skills/ sources)
@@ -127,6 +129,15 @@ Flags:
   --from <pack>=<path>   Release folder for a pack that is not installed (repeatable)
   --dry-run              Check everything and say what would change
   --allow-outside <path> Allow a write outside the repo at this path (repeatable)
+`,
+	"uninstall": `Usage: sideshow uninstall <pack>[@<version>] [--yes] [--dry-run]
+
+Remove a pack, or one version, from this machine. It lists what it would
+remove and removes nothing without --yes. Disable it in every repo first.
+
+Flags:
+  --yes, -y   Remove the listed files
+  --dry-run   List and exit
 `,
 	"disable": `Usage: sideshow disable <pack> [--repo <path>] [--override-stale-lock] [--allow-outside <path>]...
 
@@ -227,6 +238,8 @@ func main() {
 		err = runDeactivate(os.Args[2:])
 	case "setup":
 		err = runSetup(os.Args[2:])
+	case "uninstall":
+		err = runUninstall(os.Args[2:])
 	case "enable":
 		err = runEnable(os.Args[2:])
 	case "disable":
