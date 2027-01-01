@@ -100,7 +100,25 @@ What `setup` does, for each declared pack:
   keep out of git. The committed `.claude/settings.json` is not written.
 - Never activates a persona and writes no Claude Code permissions.
 
-It checks every declared pack before changing anything. It refuses when
+`setup` writes links with absolute paths into the repo. Git would commit them,
+and they would dangle on the next machine, so ignore them (no trailing slash:
+git does not match a link against one). The prefix is the pack's binding
+prefix, `vsdd` for vsdd-factory:
+
+```gitignore
+/.claude/settings.local.json
+/.claude/agents/vsdd-*
+/.claude/skills/vsdd-*
+/plugins/vsdd-factory
+```
+
+It checks the lock, the store, the ledger and each source for every declared
+pack before changing anything. `enable` runs its own checks only after the
+install, so it can still refuse at that point, and `--dry-run` does not
+predict that. An install that did not finish is completed from `--from` or
+refused. A repo that is recorded as enabled but has lost the files (a fresh
+clone at a used path) is refused: run `sideshow disable <pack>`, then `setup`.
+It refuses when
 another version is already enabled in the repo (run `sideshow disable <pack>`
 first), when a `--from` path holds another version, and on an unknown key or
 `schema_version` in the lock. Running it again changes nothing. `--dry-run`
