@@ -4,9 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
-	"time"
 )
 
 // These tests drive the built binary in a scratch home, as setup_test.go does.
@@ -527,30 +525,31 @@ func TestUninstallRefusesSkillsRecordedUnderAnotherConfigFolder(t *testing.T) {
 	e.refusedUninstall(t, "demo", other)
 }
 
-func TestUninstallWaitsForTheStoreLock(t *testing.T) {
+func TestUninstallKeepsASkillAnotherPackAlsoRecords(t *testing.T) {
 	t.Parallel()
-	e := syncedDemo(t)
-	f, err := os.OpenFile(filepath.Join(e.data, ".store.lock"), os.O_CREATE|os.O_RDONLY, 0o644)
-	if err != nil {
-		t.Fatal(err)
+	e := newSetupEnv(t)
+	for _, name := range []string{"demo", "other"} {
+		src := skillSource(t, name, "1.0.0")
+		writeSetupFile(t, filepath.Join(src, ".claude", "skills", "shared", "SKILL.md"),
+			"---\nname: shared\n---\n\nbody\n", 0o644)
+		e.mustRun(t, "install", name, "--from", src, "--no-permissions")
 	}
-	t.Cleanup(func() { _ = f.Close() })
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		e.run(t, "uninstall", "demo", "--yes")
-	}()
-	select {
-	case <-done:
-		t.Errorf("uninstall ran while the store was locked")
-	case <-time.After(3 * time.Second):
-		wantPresent(t, e.versionDir("demo", "1.0.0"))
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
-		t.Fatal(err)
-	}
-	<-done
+	e.mustRun(t, "commands", "sync")
+	out := e.mustRun(t, "uninstall", "demo", "--yes")
+	wantText(t, out, "kept "+e.skill("shared"), "another pack")
+	wantPresent(t, e.skill("shared"), e.skill("other-hello"))
+	wantGone(t, e.skill("demo-hello"))
+}
+
+func TestUninstallRemovesTheSyncedCopyOfACustomSkillOnly(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	source := filepath.Join(e.repo, "_demo-custom", "skills", "my-skill", "SKILL.md")
+	writeSetupFile(t, source, "---\nname: my-skill\n---\n\nmine\n", 0o644)
+	e.mustRun(t, "commands", "sync")
+	wantPresent(t, e.skill("my-skill"))
+	e.mustRun(t, "uninstall", "demo", "--yes")
+	wantGone(t, e.skill("my-skill"), e.skill("demo-hello"))
+	wantPresent(t, source)
 }

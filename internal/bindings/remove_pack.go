@@ -1,60 +1,297 @@
 package bindings
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 
+	"github.com/ArcavenAE/sideshow/internal/pack"
 	"github.com/ArcavenAE/sideshow/internal/preserve"
+	"gopkg.in/yaml.v3"
+
+	"github.com/ArcavenAE/sideshow/internal/atomicfile"
 )
 
-// PackEntries returns the user-scope artifacts the sync manifest records for
-// these versions of a pack, limited to the ones still on disk inside the
-// binding target dirs.
-func PackEntries(name string, versions []string) ([]ManifestEntry, error) {
-	m, err := loadManifest()
-	if err != nil {
-		return nil, err
-	}
-	var out []ManifestEntry
-	for _, e := range m.Entries {
-		if e.Pack != name || !slices.Contains(versions, e.Version) || !withinBindingTargets(e.Path) {
-			continue
-		}
-		if _, err := os.Lstat(e.Path); err != nil {
-			continue
-		}
-		out = append(out, e)
-	}
-	return out, nil
+// KeptEntry is a recorded skill or command that stays, and why.
+type KeptEntry struct {
+	Path   string
+	Reason string
 }
 
-// RemoveEntries removes the listed artifacts and drops every manifest record
-// of these versions of the pack. Other packs' records are kept as they were.
-func RemoveEntries(name string, versions []string, entries []ManifestEntry) error {
-	for _, e := range entries {
-		if !withinBindingTargets(e.Path) {
-			return fmt.Errorf("refusing removal: %s is outside the binding target dirs", e.Path)
+// PackRemoval is what an uninstall does to the user-scope skills and
+// commands the sync manifest records for a pack. A recorded path is removed
+// only while it holds exactly what sync writes from the store; the path alone
+// is not evidence, since the manifest is a file anyone can edit.
+type PackRemoval struct {
+	Remove []ManifestEntry
+	Keep   []KeptEntry
+
+	name     string
+	versions []string
+	all      bool
+	// rendered maps a version to a scratch config dir holding what sync
+	// writes for it. scratch is their parent.
+	rendered map[string]string
+	scratch  string
+	custom   []CustomSource
+	others   map[string]bool
+}
+
+func (r *PackRemoval) takes(packName, version string) bool {
+	return packName == r.name && (r.all || slices.Contains(r.versions, version))
+}
+
+// PlanPackRemoval reads the sync manifest and sorts the pack's records into
+// those to remove and those to keep. all takes every record of the pack,
+// whatever its version. It writes only to a scratch dir, which Close removes.
+// A record that does not name an entry directly in the skills or commands
+// folder refuses the whole removal.
+func PlanPackRemoval(name string, versions []string, all bool) (_ *PackRemoval, retErr error) {
+	// A linked manifest would have its target rewritten.
+	if err := pack.CheckInStore(manifestPath()); err != nil {
+		return nil, fmt.Errorf("nothing was removed: %w", err)
+	}
+	m, err := loadManifest()
+	if err != nil {
+		return nil, fmt.Errorf("nothing was removed: %w", err)
+	}
+	r := &PackRemoval{name: name, versions: versions, all: all, rendered: map[string]string{}, others: map[string]bool{}}
+	defer func() {
+		if retErr != nil {
+			r.Close()
+		}
+	}()
+	var taken []ManifestEntry
+	for _, e := range m.Entries {
+		if !r.takes(e.Pack, e.Version) {
+			if e.Pack != name {
+				r.others[e.Path] = true
+			}
+			continue
+		}
+		if err := checkRecordedPath(e.Path); err != nil {
+			return nil, err
+		}
+		taken = append(taken, e)
+	}
+	if len(taken) == 0 {
+		return r, nil
+	}
+	reg, err := loadCustomSources()
+	if err != nil {
+		return nil, fmt.Errorf("nothing was removed: %w", err)
+	}
+	r.custom = reg.Sources
+	if err := r.render(); err != nil {
+		return nil, fmt.Errorf("nothing was removed: %w", err)
+	}
+	seen := map[string]bool{}
+	for _, e := range taken {
+		if seen[e.Path] {
+			continue
+		}
+		seen[e.Path] = true
+		if _, err := os.Lstat(e.Path); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return nil, fmt.Errorf("nothing was removed: check %s: %w", e.Path, err)
+		}
+		if why := r.cannotShow(e); why != "" {
+			r.Keep = append(r.Keep, KeptEntry{Path: e.Path, Reason: why})
+			continue
 		}
 		if err := preserve.Check(e.Path); err != nil {
+			return nil, fmt.Errorf("nothing was removed: %w", err)
+		}
+		r.Remove = append(r.Remove, e)
+	}
+	return r, nil
+}
+
+// checkRecordedPath accepts only a clean absolute path whose parent is the
+// skills or the commands folder, which is all that sync records. Anything
+// else could lead through a link to somewhere sync never wrote.
+func checkRecordedPath(path string) error {
+	skills, commands := filepath.Clean(claudeSkillsDir()), filepath.Clean(claudeCommandsDir())
+	if filepath.IsAbs(path) && filepath.Clean(path) == path {
+		if parent := filepath.Dir(path); parent == skills || parent == commands {
+			return nil
+		}
+	}
+	return fmt.Errorf("nothing was removed: the sync manifest records %s, which is not an entry directly in %s or %s.\n"+
+		"If sync ran with another CLAUDE_CONFIG_DIR, run uninstall again with that value. "+
+		"'sideshow commands sync' rewrites the record for this one and leaves the files under the other folder",
+		path, skills, commands)
+}
+
+// render runs the bindings of each installed version being removed against a
+// scratch config dir, giving the bytes sync writes.
+func (r *PackRemoval) render() (err error) {
+	r.scratch, err = os.MkdirTemp("", "sideshow-uninstall-")
+	if err != nil {
+		return fmt.Errorf("create scratch dir: %w", err)
+	}
+	old, had := os.LookupEnv("CLAUDE_CONFIG_DIR")
+	defer func() {
+		var rerr error
+		if had {
+			rerr = os.Setenv("CLAUDE_CONFIG_DIR", old)
+		} else {
+			rerr = os.Unsetenv("CLAUDE_CONFIG_DIR")
+		}
+		if err == nil {
+			err = rerr
+		}
+	}()
+	for i, v := range r.versions {
+		path := filepath.Join(pack.PacksDir(), r.name, v)
+		found, err := DiscoverBindings(pack.InstalledPack{Name: r.name, Version: v, Path: path})
+		if errors.Is(err, ErrPluginLayout) {
+			continue
+		}
+		if err != nil {
 			return err
 		}
-		if err := os.RemoveAll(e.Path); err != nil {
-			return fmt.Errorf("remove %s: %w", e.Path, err)
+		dir := filepath.Join(r.scratch, fmt.Sprint(i))
+		if err := os.Setenv("CLAUDE_CONFIG_DIR", dir); err != nil {
+			return fmt.Errorf("set scratch config dir: %w", err)
 		}
+		for _, b := range found {
+			// A binding that fails leaves a partial render; what it did not
+			// write compares unequal and is kept.
+			if _, _, err := b.Sync(); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: render %s %s/%s: %v\n", r.name, v, b.Kind(), err)
+			}
+		}
+		r.rendered[v] = dir
+	}
+	return nil
+}
+
+// cannotShow says why sideshow cannot show that it wrote what is at e.Path,
+// or "" when what is there is what sync writes.
+func (r *PackRemoval) cannotShow(e ManifestEntry) string {
+	if r.others[e.Path] {
+		return "another pack also records it"
+	}
+	base := filepath.Base(e.Path)
+	parent, folder := filepath.Clean(claudeSkillsDir()), "skills"
+	var want []string
+	switch e.Kind {
+	case "skill-dir", "markdown-command":
+		if e.Kind == "markdown-command" {
+			parent, folder = filepath.Clean(claudeCommandsDir()), "commands"
+		}
+		if dir, ok := r.rendered[e.Version]; ok {
+			want = append(want, filepath.Join(dir, folder, base))
+		}
+	case "custom-skill-dir":
+		for _, s := range r.custom {
+			if s.Pack == r.name {
+				want = append(want, filepath.Join(customSkillsDir(s.Project, s.Pack), base))
+			}
+		}
+	}
+	if filepath.Dir(e.Path) == parent {
+		for _, w := range want {
+			if sameAsWritten(w, e.Path) {
+				return ""
+			}
+		}
+	}
+	return "it differs from what sync writes, or sideshow cannot tell"
+}
+
+// sameAsWritten reports whether got has the names, types and bytes of want.
+// A link, an added name and an unreadable file are all differences.
+func sameAsWritten(want, got string) bool {
+	wi, werr := os.Lstat(want)
+	gi, gerr := os.Lstat(got)
+	if werr != nil || gerr != nil || wi.Mode().Type() != gi.Mode().Type() {
+		return false
+	}
+	if wi.Mode().IsRegular() {
+		a, aerr := os.ReadFile(want)
+		b, berr := os.ReadFile(got)
+		return aerr == nil && berr == nil && bytes.Equal(a, b)
+	}
+	if !wi.IsDir() {
+		return false
+	}
+	a, aerr := os.ReadDir(want)
+	b, berr := os.ReadDir(got)
+	if aerr != nil || berr != nil || len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name() != b[i].Name() || !sameAsWritten(filepath.Join(want, a[i].Name()), filepath.Join(got, b[i].Name())) {
+			return false
+		}
+	}
+	return true
+}
+
+// Apply removes the entries, comparing each again just before its removal,
+// and drops every record of what was taken, the kept ones too, so that a
+// later sync does not remove them as stale. It returns the entries that
+// changed since the plan and were kept.
+func (r *PackRemoval) Apply() ([]KeptEntry, error) {
+	var changed []KeptEntry
+	for _, e := range r.Remove {
+		if err := checkRecordedPath(e.Path); err != nil {
+			return changed, err
+		}
+		if why := r.cannotShow(e); why != "" {
+			changed = append(changed, KeptEntry{Path: e.Path, Reason: why})
+			continue
+		}
+		if err := preserve.Check(e.Path); err != nil {
+			return changed, err
+		}
+		if err := os.RemoveAll(e.Path); err != nil {
+			return changed, fmt.Errorf("remove %s: %w", e.Path, err)
+		}
+	}
+	return changed, r.dropRecords()
+}
+
+// dropRecords rewrites the manifest without the taken records. The time of
+// the last sync stays, since no sync ran.
+func (r *PackRemoval) dropRecords() error {
+	if err := pack.CheckInStore(manifestPath()); err != nil {
+		return err
 	}
 	m, err := loadManifest()
 	if err != nil {
 		return err
 	}
-	if len(m.Entries) == 0 {
+	entries, failed := len(m.Entries), len(m.Failed)
+	m.Entries = slices.DeleteFunc(m.Entries, func(e ManifestEntry) bool { return r.takes(e.Pack, e.Version) })
+	m.Failed = slices.DeleteFunc(m.Failed, func(f FailedBinding) bool { return r.takes(f.Pack, f.Version) })
+	if len(m.Entries) == entries && len(m.Failed) == failed {
 		return nil
 	}
-	kept := m.Entries[:0]
-	for _, e := range m.Entries {
-		if e.Pack != name || !slices.Contains(versions, e.Version) {
-			kept = append(kept, e)
-		}
+	if failed > 0 && len(m.Failed) == 0 {
+		complete := true
+		m.Complete = &complete
 	}
-	return saveManifestWith(kept, m.Complete, m.Failed)
+	data, err := yaml.Marshal(m)
+	if err != nil {
+		return fmt.Errorf("marshal sync manifest: %w", err)
+	}
+	if err := atomicfile.WriteFile(manifestPath(), data, 0o644); err != nil {
+		return fmt.Errorf("write sync manifest: %w", err)
+	}
+	return nil
+}
+
+// Close removes the scratch renders.
+func (r *PackRemoval) Close() {
+	if r.scratch != "" {
+		_ = os.RemoveAll(r.scratch)
+	}
 }

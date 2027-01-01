@@ -191,6 +191,11 @@ func Enable(opts Options) error {
 	if err := opts.normalize(); err != nil {
 		return err
 	}
+	unlock, err := pack.LockStore()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	storeRoot, prefix, perRepoRequired, err := resolveStore(&opts)
 	if err != nil {

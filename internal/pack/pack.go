@@ -480,6 +480,11 @@ func detectPackYamlVersion(packPath string) string {
 // updates the registry to match. The version must already be installed.
 // Bindings are NOT synced here — callers run bindings.Sync after.
 func Activate(name, version string) error {
+	unlock, err := LockStore()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if strings.HasPrefix(version, ".") {
 		return fmt.Errorf("pack %s version %q starts with a dot: dot entries are staging leftovers, not installed versions", name, version)
 	}
@@ -683,6 +688,11 @@ func versionInstalled(destDir string) (bool, error) {
 // every exit, including failure, so a partial install fails frozen
 // rather than writable.
 func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
+	unlock, err := LockStore()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	activate := opts.Activate
 	// Expand ~ in source path
 	if strings.HasPrefix(sourcePath, "~/") {

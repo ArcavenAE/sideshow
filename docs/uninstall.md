@@ -23,15 +23,38 @@ enabled, and names the repos. For a repo that no longer exists, run
 
 ## What it removes
 
-Only what sideshow wrote and recorded:
-
-- skills and commands that `commands sync` recorded in its manifest;
-- the rendered copy under the sideshow data dir (`bound/`);
-- the store version folders and the `current` link;
-- the pack's registry entry.
+- A skill or command recorded in the `commands sync` manifest, while it holds
+  the same files and bytes that sync writes from the store version (or from a
+  registered custom-skill source). One that differs, has an added file, or that
+  another pack also records is kept, named, and dropped from the manifest.
+- The rendered copy under the sideshow data dir (`bound/`).
+- Each store version folder whose `pack.yaml` or other version manifest names
+  it, that the registry holds a hash for, or whose install did not finish.
+  Other folders beside them are kept and named. A file you added inside a
+  version folder goes with it.
+- The `current` link, then the pack and `bound/` folders if they are empty.
+- The pack's registry entry.
 
 It refuses the active version while other versions remain; run
 `sideshow use <pack> <other>` first.
+
+## When it refuses
+
+Nothing is removed, and the message names the path, when:
+
+- the manifest records something that is not directly in the skills or
+  commands folder (for example, sync ran with another `CLAUDE_CONFIG_DIR`;
+  run uninstall with that value);
+- `sync-manifest.yaml` or `registry.yaml` is a link out of the store, or a
+  version or rendered folder is not at its own place in the store;
+- a version or rendered folder holds `.git`, `.factory`, a worktree or a
+  custom or output tree;
+- `current` is not a link;
+- `repo-bindings.yaml` has a row that cannot be matched to a repo or version;
+- the pack name is spelled differently from its store folder.
+
+Uninstall, install, use, sync and enable take one lock on the store and wait
+for each other.
 
 ## What it leaves, and how to finish by hand
 
