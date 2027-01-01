@@ -652,3 +652,49 @@ func TestSetupNamesADanglingLockLink(t *testing.T) {
 	wantExit(t, code, out, false)
 	wantText(t, out, "link")
 }
+
+func TestSetupRefusesLocalSettingsThatGitTracks(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	writeSetupFile(t, filepath.Join(e.repo, ".claude", "settings.local.json"), "{}\n", 0o644)
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-f", ".claude/settings.local.json"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = e.repo
+		cmd.Env = []string{"HOME=" + e.home, "PATH=" + os.Getenv("PATH")}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	out, code := e.run(t, "setup", "--from", "vsdd-factory="+pluginSource(t, rc1))
+	wantExit(t, code, out, false)
+	wantText(t, out, "tracked by git")
+	if e.installed(rc1) {
+		t.Errorf("a refused setup installed the pack")
+	}
+}
+
+func TestActivateNeedsLocalSettingsToBeTheirOwnFile(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.mustRunSetup(t, "install", "vsdd-factory", "--from", pluginSource(t, rc1), "--no-permissions")
+	e.mustRunSetup(t, "enable", "vsdd-factory")
+	local := filepath.Join(e.repo, ".claude", "settings.local.json")
+	committed := filepath.Join(e.repo, ".claude", "settings.json")
+	if err := os.Rename(local, committed); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("settings.json", local); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(committed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, code := e.run(t, "activate", "vsdd-factory", "--agent", "vsdd-factory-github-ops")
+	wantExit(t, code, out, false)
+	wantText(t, out, "its own file")
+	if after, err := os.ReadFile(committed); err != nil || string(after) != string(before) {
+		t.Errorf("committed settings changed: %s %v", after, err)
+	}
+}

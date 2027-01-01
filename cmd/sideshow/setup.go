@@ -110,6 +110,9 @@ func runSetup(args []string) error {
 	}
 
 	// Checks that cover the whole lock, before any pack is planned.
+	if err := pack.CheckRegistry(); err != nil {
+		return fmt.Errorf("setup changed nothing:\n%w", err)
+	}
 	if _, err := pack.LoadRegistry(); err != nil {
 		return fmt.Errorf("setup changed nothing:\n%w", err)
 	}

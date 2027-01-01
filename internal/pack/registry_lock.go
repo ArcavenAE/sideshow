@@ -40,6 +40,9 @@ func UpdateRegistry(fn func(*Registry) error) error {
 	}
 	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
 
+	if err := CheckRegistry(); err != nil {
+		return err
+	}
 	reg, err := LoadRegistry()
 	if err != nil {
 		return fmt.Errorf("load registry: %w", err)

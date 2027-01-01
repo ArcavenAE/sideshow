@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -116,6 +117,27 @@ func checkOwnLocalSettings(repoDir string) error {
 		if next == committed {
 			return refused
 		}
+	}
+	return nil
+}
+
+// checkUntrackedLocalSettings refuses local settings that git tracks. Outside
+// a git checkout, or without git, there is nothing to commit them to.
+func checkUntrackedLocalSettings(repoDir string) error {
+	local := settingsFile(repoDir, bindings.ScopeLocal)
+	real, err := filepath.EvalSymlinks(local)
+	if err != nil {
+		real = local
+	}
+	cmd := exec.Command("git", "-C", filepath.Dir(real), "ls-files", "--error-unmatch", "--", filepath.Base(real))
+	// An inherited GIT_DIR or index would answer for another repo.
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	if cmd.Run() == nil {
+		return fmt.Errorf("%s is tracked by git, so this machine's paths would be committed; run 'git rm --cached %s', add it to .gitignore, then run this again", local, real)
 	}
 	return nil
 }
@@ -297,6 +319,9 @@ func preflight(opts Options, storeRoot, prefix string, perRepoRequired bool) (pr
 	}
 	if opts.Scope == bindings.ScopeLocal {
 		if err := checkOwnLocalSettings(opts.RepoDir); err != nil {
+			return none, err
+		}
+		if err := checkUntrackedLocalSettings(opts.RepoDir); err != nil {
 			return none, err
 		}
 	}

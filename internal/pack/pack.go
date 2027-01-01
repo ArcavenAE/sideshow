@@ -680,7 +680,11 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 		return err
 	}
 
-	// A registry that cannot be read stops the install before it writes.
+	// A registry that cannot be read or written in place stops the install
+	// before it writes.
+	if err := CheckRegistry(); err != nil {
+		return err
+	}
 	if _, err := LoadRegistry(); err != nil {
 		return err
 	}

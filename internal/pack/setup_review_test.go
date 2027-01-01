@@ -150,3 +150,14 @@ func TestSourceCheckReadsTheCensusAsInstallDoes(t *testing.T) {
 		t.Errorf("CheckSource refused a source install accepts: %v", err)
 	}
 }
+
+func TestInstallRefusesARegistryThatLeadsOutOfTheStore(t *testing.T) {
+	reviewStore(t, t.TempDir())
+	keep := filepath.Join(t.TempDir(), "registry.yaml")
+	reviewWrite(t, keep, "packs: []\n", 0o644)
+	reviewLink(t, keep, RegistryPath())
+	if err := Install("demo", reviewSource(t), InstallOptions{}); err == nil {
+		t.Errorf("install succeeded, want a refusal")
+	}
+	wantBytes(t, keep, "packs: []\n")
+}
