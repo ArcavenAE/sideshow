@@ -69,9 +69,11 @@ func TestOfferPermissionRemovalKeepsToTheFileItAskedAbout(t *testing.T) {
 	for name, c := range map[string]struct {
 		first bool // a question about another file comes first
 		dir   bool // the folder is replaced, not the file
+		plain bool // by a folder rather than a link
 	}{
 		"file replaced":                   {},
 		"folder replaced":                 {dir: true},
+		"folder replaced by a folder":     {dir: true, plain: true},
 		"replaced at an earlier question": {first: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -83,6 +85,16 @@ func TestOfferPermissionRemovalKeepsToTheFileItAskedAbout(t *testing.T) {
 			writeSetupFile(t, file, own, 0o644)
 			writeSetupFile(t, outside, own, 0o644)
 			swap := func() {
+				if c.plain {
+					if err := os.Rename(folder, folder+".was"); err != nil {
+						t.Error(err)
+					}
+					if err := os.Rename(filepath.Dir(outside), folder); err != nil {
+						t.Error(err)
+					}
+					outside = file
+					return
+				}
 				if c.dir {
 					relink(t, folder, filepath.Dir(outside))
 					return
