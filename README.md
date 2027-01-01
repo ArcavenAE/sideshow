@@ -190,7 +190,9 @@ sideshow install bmad --from ~/Downloads/bmad-6.10.0 --no-activate --force
 sideshow list
 
 # Activate a version: flips `current`, re-syncs bindings, and removes
-# stale artifacts the outgoing version left behind
+# stale artifacts the outgoing version left behind. One that no longer holds
+# what sync wrote is left and named. Nothing else may change the skills and
+# commands folders while sync or uninstall runs
 sideshow use bmad 6.10.0
 
 # Wire a repo you work in: creates the _bmad/ runtime shim (symlinks the

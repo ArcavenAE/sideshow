@@ -59,7 +59,8 @@ var protectedComponents = map[string]string{
 
 // IsProtected reports whether path is class 1 durable user state, and
 // why. Paths are matched by component, so both a path TO protected
-// state and a path INSIDE it refuse.
+// state and a path INSIDE it refuse. Case is ignored, so every spelling of
+// a protected name counts.
 //
 // The underscore conventions (_<pack>-custom, _<pack>-output) are
 // matched by shape rather than by pack name, so a pack whose register
@@ -70,10 +71,11 @@ func IsProtected(path string) (bool, string, string) {
 		if part == "" || part == "." || part == ".." {
 			continue
 		}
-		if reason, ok := protectedComponents[part]; ok {
+		lower := strings.ToLower(part)
+		if reason, ok := protectedComponents[lower]; ok {
 			return true, part, reason
 		}
-		if isCustomOrOutput(part) {
+		if isCustomOrOutput(lower) {
 			return true, part, "pack customization or output tree; checked-in territory that survives version switches"
 		}
 	}

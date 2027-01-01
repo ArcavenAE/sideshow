@@ -154,3 +154,12 @@ func TestNoDestructiveGitInvocations(t *testing.T) {
 			strings.Join(offenders, "\n  "))
 	}
 }
+
+// The floor matches in any case.
+func TestIsProtectedIgnoresCase(t *testing.T) {
+	for _, path := range []string{"/x/.Git", "/x/.FACTORY/y", "/x/.Factory-Project", "/x/.WorkTrees", "/x/_bmad-Custom", "/x/_BMAD-OUTPUT"} {
+		if got, _, _ := IsProtected(path); !got {
+			t.Errorf("%s is not protected", path)
+		}
+	}
+}

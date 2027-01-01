@@ -1,15 +1,19 @@
 package bindings
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/ArcavenAE/sideshow/internal/atomicfile"
 	"github.com/ArcavenAE/sideshow/internal/pack"
+	"github.com/ArcavenAE/sideshow/internal/preserve"
 	"gopkg.in/yaml.v3"
 )
 
@@ -30,7 +34,8 @@ type SyncManifest struct {
 	Failed   []FailedBinding `yaml:"failed,omitempty"`
 }
 
-// FailedBinding names a binding that did not sync, and why.
+// FailedBinding names a binding that did not sync, or an entry of it whose
+// removal failed or did not finish, and why.
 type FailedBinding struct {
 	Pack    string `yaml:"pack"`
 	Version string `yaml:"version"`
@@ -65,6 +70,12 @@ type ManifestEntry struct {
 	Version string `yaml:"version"`
 	Kind    string `yaml:"kind"`
 	Path    string `yaml:"path"`
+	// Digest is what sync left at Path, when all of it was sync's own.
+	// Without one a stale entry is kept.
+	Digest string `yaml:"digest,omitempty"`
+	// Was is the entry's own name while Path names the temporary one it is
+	// at during a removal.
+	Was string `yaml:"was,omitempty"`
 }
 
 // manifestPath returns the sync-manifest location inside the sideshow
@@ -92,7 +103,13 @@ func loadManifest() (*SyncManifest, error) {
 	}
 	var m SyncManifest
 	if err := yaml.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("parse sync manifest: %w", err)
+		return nil, fmt.Errorf("parse sync manifest %s: %w", manifestPath(), err)
+	}
+	for _, e := range m.Entries {
+		// was is joined to a folder, so it has to be one name in it.
+		if e.Was == "." || e.Was == ".." || strings.ContainsAny(e.Was, "/"+string(filepath.Separator)) {
+			return nil, fmt.Errorf("parse sync manifest %s: %s: was %q is not a single name", manifestPath(), e.Path, e.Was)
+		}
 	}
 	return &m, nil
 }
@@ -128,13 +145,47 @@ func saveManifestWith(entries []ManifestEntry, complete *bool, failed []FailedBi
 	return nil
 }
 
+// staleError reports stale entries a finished sync could not remove.
+type staleError struct{ n int }
+
+func (e *staleError) Error() string {
+	return fmt.Sprintf("%d stale entries could not be removed; they stay recorded and the next sync tries again", e.n)
+}
+
+// ownName is the name an entry was synced under.
+func (e ManifestEntry) ownName() string {
+	if e.Was != "" {
+		return e.Was
+	}
+	return filepath.Base(e.Path)
+}
+
+// settle returns an entry recorded at a temporary name that nothing is at to
+// its own name: the run that recorded it stopped before the move.
+func (e ManifestEntry) settle() ManifestEntry {
+	if e.Was == "" {
+		return e
+	}
+	if _, err := os.Lstat(e.Path); errors.Is(err, fs.ErrNotExist) {
+		e.Path, e.Was = filepath.Join(filepath.Dir(e.Path), e.Was), ""
+	}
+	return e
+}
+
+// movedTo is the entry recorded at the temporary path it is being removed from.
+func (e ManifestEntry) movedTo(aside string) ManifestEntry {
+	e.Was, e.Path = e.ownName(), aside
+	return e
+}
+
 // reconcile removes artifacts recorded in the previous manifest that are
-// absent from the current sync set, then persists the current set. Only
-// paths inside the binding target dirs (~/.claude/commands, ~/.claude/
-// skills) are ever removed — the manifest is the record that sideshow
-// wrote them, and the containment check is the belt to that suspender.
-// Returns the manifest entries it removed, so the caller can name what
-// stopped resolving (aae-orc-86yp6).
+// absent from the current sync set, then persists the current set. The
+// manifest is a plain file that can be edited by hand, so a recorded path is
+// removed only when checkStalePath accepts it and it still holds what sync
+// left there. Anything else is left, named and no longer recorded. An entry
+// whose removal fails stays recorded, for the next sync to try again, and is
+// reported in the error. Returns the manifest entries it removed, so the
+// caller can name what stopped resolving (aae-orc-86yp6).
 func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 	prev, err := loadManifest()
 	if err != nil {
@@ -146,43 +197,114 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 		currentPaths[e.Path] = struct{}{}
 	}
 
-	var removed []ManifestEntry
-	for _, e := range prev.Entries {
+	// A recorded path can name what this sync just wrote under another
+	// spelling, as a file system that ignores case allows.
+	var written []fs.FileInfo
+	for _, e := range current {
+		if info, err := os.Lstat(e.Path); err == nil {
+			written = append(written, info)
+		}
+	}
+
+	// unwritten leaves out the records of paths this sync wrote, which current
+	// holds.
+	unwritten := func(entries []ManifestEntry) []ManifestEntry {
+		return slices.DeleteFunc(slices.Clone(entries), func(e ManifestEntry) bool {
+			_, ok := currentPaths[e.settle().Path]
+			return ok
+		})
+	}
+
+	var removed, failed []ManifestEntry
+	var failures []FailedBinding
+	for i, e := range prev.Entries {
+		e = e.settle()
 		if _, ok := currentPaths[e.Path]; ok {
 			continue
 		}
-		if !withinBindingTargets(e.Path) {
-			continue
-		}
-		if _, statErr := os.Lstat(e.Path); statErr != nil {
+		info, statErr := os.Lstat(e.Path)
+		if errors.Is(statErr, fs.ErrNotExist) {
 			continue // already gone
 		}
-		if rmErr := os.RemoveAll(e.Path); rmErr != nil {
-			fmt.Fprintf(os.Stderr, "warning: remove stale %s: %v\n", e.Path, rmErr)
+		if statErr != nil {
+			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: %v\n", e.Path, statErr)
 			continue
 		}
-		removed = append(removed, e)
+		if slices.ContainsFunc(written, func(w fs.FileInfo) bool { return os.SameFile(w, info) }) {
+			continue
+		}
+		if err := checkStalePath(e.Path); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: %v\n", e.Path, err)
+			continue
+		}
+		if e.Digest == "" {
+			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: there is no record of what it held\n", e.Path)
+			continue
+		}
+		var readErr error
+		var moved ManifestEntry
+		gone, err := removeEntry(e.Path, func(at string) bool {
+			digest, err := entryDigest(at)
+			readErr = err
+			return err == nil && digest == e.Digest
+		}, func(aside string) error {
+			// Written before the move, so that a run that stops here
+			// leaves a record of where the entry is.
+			moved = e.movedTo(aside)
+			unfinished := FailedBinding{Pack: e.Pack, Version: e.Version, Kind: e.Kind, Error: "removal did not finish"}
+			partial := false
+			return saveManifestWith(
+				slices.Concat(failed, []ManifestEntry{moved}, unwritten(prev.Entries[i+1:]), current),
+				&partial, append(slices.Clone(failures), unfinished))
+		})
+		var unreturned *unreturnedError
+		if errors.As(err, &unreturned) {
+			e = moved
+		}
+		var protected *preserve.ErrProtected
+		switch {
+		case errors.As(err, &protected):
+			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: %v\n", e.Path, err)
+		case err != nil:
+			fmt.Fprintf(os.Stderr, "warning: remove stale %s: %v\n", e.Path, err)
+			// A removal can stop part-way. What is left is recorded as it
+			// is now when each item of it was listed so before the removal.
+			var stopped *stoppedError
+			if errors.As(err, &stopped) && stopped.digest != "" {
+				e.Digest = stopped.digest
+			}
+			failed = append(failed, e)
+			failures = append(failures, FailedBinding{Pack: e.Pack, Version: e.Version, Kind: e.Kind, Error: err.Error()})
+		case !gone && readErr != nil:
+			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: %v\n", e.Path, readErr)
+		case !gone:
+			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: it is not what sync left there\n", e.Path)
+		default:
+			removed = append(removed, e)
+		}
 	}
 
-	if err := saveManifest(current); err != nil {
+	complete := len(failures) == 0
+	if err := saveManifestWith(append(slices.Clone(failed), current...), &complete, failures); err != nil {
 		return removed, err
+	}
+	if len(failed) > 0 {
+		return removed, &staleError{len(failed)}
 	}
 	return removed, nil
 }
 
-// withinBindingTargets reports whether a path is inside one of the
-// binding target directories sync writes to.
-func withinBindingTargets(path string) bool {
-	for _, dir := range []string{claudeCommandsDir(), claudeSkillsDir()} {
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			continue
-		}
-		if rel != "." && !strings.HasPrefix(rel, "..") {
-			return true
-		}
+// checkStalePath refuses a path that is not directly in the skills or commands
+// folder, or that is in protected state by name or on disk.
+func checkStalePath(path string) error {
+	parent, ok := targetFolder(path)
+	if !ok {
+		return fmt.Errorf("it is not a clean absolute path directly in %s or %s", claudeSkillsDir(), claudeCommandsDir())
 	}
-	return false
+	if err := checkPhysical(parent, path); err != nil {
+		return err
+	}
+	return preserve.Check(path)
 }
 
 // FormatRemoved renders removed manifest entries as one line per
@@ -193,7 +315,7 @@ func withinBindingTargets(path string) bool {
 func FormatRemoved(entries []ManifestEntry) []string {
 	lines := make([]string, 0, len(entries))
 	for _, e := range entries {
-		name := strings.TrimSuffix(filepath.Base(e.Path), ".md")
+		name := strings.TrimSuffix(e.ownName(), ".md")
 		lines = append(lines, fmt.Sprintf("  %s (%s, from %s %s)", name, e.Kind, e.Pack, e.Version))
 	}
 	sort.Strings(lines)
@@ -213,7 +335,7 @@ func BoundSkillPaths(packName string) (map[string]string, error) {
 	out := map[string]string{}
 	for _, e := range m.Entries {
 		if e.Pack == packName && e.Kind == "skill-dir" {
-			out[filepath.Base(e.Path)] = e.Path
+			out[e.ownName()] = e.Path
 		}
 	}
 	return out, nil

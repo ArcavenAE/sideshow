@@ -46,7 +46,13 @@ Usage:
                                           List, then remove, what install and sync wrote for a pack
   sideshow list                           List installed packs (all versions, active marked)
   sideshow commands sync                  Sync commands + skills bindings (pack content
-                                          and registered _<pack>-custom/skills/ sources)
+                                          and registered _<pack>-custom/skills/ sources).
+                                          Nothing else may change the skills and
+                                          commands folders while it runs. An entry an
+                                          interrupted process left partly removed stays;
+                                          the next run names it once and no longer records
+                                          it. When a removal returns an error, the rest is
+                                          recorded and a later sync tries again.
   sideshow project init <pack> [--user-name <name>] [--allow-outside <path>]... [--dry-run]
                                           Apply consumer-repo convention to cwd and
                                           register it as a custom-skills source.
@@ -135,6 +141,10 @@ Flags:
 
 Remove a pack, or one version, from this machine. It lists what it would
 remove and removes nothing without --yes. Disable it in every repo first.
+Nothing else may change the skills and commands folders while it runs.
+A skill or command that an interrupted process left partly removed stays; the
+next run names it once and no longer records it. When a removal returns an
+error, uninstall stops, says so and keeps the record.
 
 Flags:
   --yes, -y   Remove the listed files

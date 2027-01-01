@@ -237,15 +237,14 @@ func censusCompare(r io.Reader, root string) (verified, mismatched, unresolved i
 
 // checkSyncManifest verifies the commands-sync receipt: every entry
 // path still exists, and every entry's version matches the pack's
-// active store version. Presence and currency only: the manifest
-// records no content hashes (sync-content stays unavailable until a
-// receipt change adds them).
+// active store version. Presence and version only: doctor does not
+// compare content with the digests the manifest records.
 func checkSyncManifest(ctx *Context) []Finding {
 	if ctx.ManifestErr != nil {
 		return []Finding{{
 			Layer: 1, ID: "sync-manifest", Status: Unavailable, Class: Structural,
 			Detail: fmt.Sprintf("sync manifest does not load: %v", ctx.ManifestErr),
-			Next:   "run 'sideshow commands sync' to regenerate it",
+			Next:   "correct the record as the error says; 'sideshow commands sync' stops until it loads",
 		}}
 	}
 	active := map[string]string{}
@@ -290,7 +289,7 @@ func checkSyncManifest(ctx *Context) []Finding {
 	if len(out) == 0 {
 		out = append(out, Finding{
 			Layer: 1, ID: "sync-manifest", Status: OK, Class: Structural,
-			Detail: fmt.Sprintf("%d synced bindings exist and match their pack's active version (presence and currency only; the manifest records no content hashes)", entries),
+			Detail: fmt.Sprintf("%d synced bindings exist and match their pack's active version (presence and version only; content is not compared)", entries),
 		})
 	}
 	return out

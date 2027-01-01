@@ -21,6 +21,9 @@ sideshow disable <pack>      # removes what enable wrote
 enabled, and names the repos. For a repo that no longer exists, run
 `sideshow disable <pack> --repo <its old path>` to clear the row.
 
+Nothing else may change the skills and commands folders while `uninstall` or
+`commands sync` runs.
+
 ## What it removes
 
 - A skill or command recorded in the `commands sync` manifest, while it holds
@@ -93,6 +96,10 @@ Before the first removal, it refuses and names the path when:
 the store and wait for each other. The lock covers those five; run uninstall
 while nothing else is editing the skills, commands or store folders. On a
 system without the lock, they refuse.
+
+A skill or command that an interrupted process left partly removed stays. The
+next `commands sync` or `uninstall` names it once and no longer records it. When
+a removal returns an error, uninstall stops, says so and keeps the record.
 
 ## What it leaves, and how to finish by hand
 

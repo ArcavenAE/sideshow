@@ -26,6 +26,7 @@ var inPlaceAllowlist = map[string]string{
 	"internal/bindings/bound_variant.go:RenderBoundVariant":    "out: rebuilt from the store on every run (#185 ruling)",
 	"internal/bindings/bound_variant.go:translateExecManifest": "out: rebuilt from the store on every run (#185 ruling)",
 	"internal/bindings/write_mode.go:writeWithSourceMode":      "out: installed copy rewritten from its source on every run (#185 ruling)",
+	"internal/bindings/remove_entry.go:removeEntry":            "out: opens a folder handle to remove through; writes no bytes",
 	"internal/foreign/enables.go:CanWriteSettings":             "out: opens O_WRONLY to check writability, writes and truncates nothing",
 	"internal/atomicfile/atomicfile.go:createTempBeside":       "out: the helper itself; creates a fresh temp file with O_EXCL",
 	"internal/pack/library.go:buildLibrary":                    "out: writes into a new .partial folder that readers skip, renamed into place whole",

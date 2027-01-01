@@ -172,18 +172,17 @@ func SyncLocked() error {
 	all = append(all, custom...)
 
 	totalSynced, removed, err := runSync(all)
-	if err != nil {
-		return err
+	var stale *staleError
+	if err == nil || errors.As(err, &stale) {
+		fmt.Printf("Synced %d artifacts across all bindings\n", totalSynced)
 	}
-
-	fmt.Printf("Synced %d artifacts across all bindings\n", totalSynced)
 	if len(removed) > 0 {
 		fmt.Printf("Removed %d stale artifact(s) from a previously active version; these no longer resolve:\n", len(removed))
 		for _, line := range FormatRemoved(removed) {
 			fmt.Println(line)
 		}
 	}
-	return nil
+	return err
 }
 
 // autoRegisterCustomSources registers the working directory as a custom
@@ -301,7 +300,23 @@ func runSync(all []Binding) (synced int, removed []ManifestEntry, err error) {
 		failures = append(failures, FailedBinding{Pack: b.PackName(), Version: b.PackVersion(), Kind: b.Kind(), Error: e.Error()})
 	}
 
+	// A record that does not load stops the run before any write.
+	prev, err := loadManifest()
+	if err != nil {
+		return 0, nil, fmt.Errorf("nothing was synced: %w", err)
+	}
+
 	warnCollisions(all)
+
+	// Which entries still hold what was recorded, asked before any write.
+	clean := map[string]bool{}
+	for _, e := range prev.Entries {
+		if digest, err := entryDigest(e.Path); err == nil && digest == e.Digest {
+			clean[e.Path] = true
+		}
+	}
+	written = map[string]string{}
+	defer func() { written = nil }()
 
 	for _, b := range all {
 		n, written, syncErr := b.Sync()
@@ -332,6 +347,10 @@ func runSync(all []Binding) (synced int, removed []ManifestEntry, err error) {
 			fail(b, artErr)
 			fmt.Fprintf(os.Stderr, "warning: enumerate %s/%s artifacts: %v\n", b.PackName(), b.Kind(), artErr)
 		}
+	}
+
+	for i := range current {
+		current[i].Digest = ownDigest(current[i].Path, clean[current[i].Path])
 	}
 
 	if len(failures) > 0 {

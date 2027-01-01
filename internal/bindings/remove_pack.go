@@ -67,6 +67,7 @@ func PlanPackRemoval(name string, versions []string, all bool) (_ *PackRemoval, 
 	}()
 	var taken []ManifestEntry
 	for _, e := range m.Entries {
+		e = e.settle()
 		if !r.takes(e.Pack, e.Version) {
 			if e.Pack != name {
 				r.others[e.Path] = true
@@ -100,12 +101,16 @@ func PlanPackRemoval(name string, versions []string, all bool) (_ *PackRemoval, 
 		} else if err != nil {
 			return nil, fmt.Errorf("nothing was removed: check %s: %w", e.Path, err)
 		}
-		if why := r.cannotShow(e); why != "" {
+		if why := r.cannotShow(e, e.Path); why != "" {
 			r.Keep = append(r.Keep, KeptEntry{Path: e.Path, Reason: why})
 			continue
 		}
 		if err := preserve.Check(e.Path); err != nil {
 			return nil, fmt.Errorf("nothing was removed: %w", err)
+		}
+		if err := pack.CheckTreeUnprotected(e.Path); err != nil {
+			r.Keep = append(r.Keep, KeptEntry{Path: e.Path, Reason: err.Error()})
+			continue
 		}
 		r.Remove = append(r.Remove, e)
 	}
@@ -116,16 +121,24 @@ func PlanPackRemoval(name string, versions []string, all bool) (_ *PackRemoval, 
 // skills or the commands folder, which is all that sync records. Anything
 // else could lead through a link to somewhere sync never wrote.
 func checkRecordedPath(path string) error {
-	skills, commands := filepath.Clean(claudeSkillsDir()), filepath.Clean(claudeCommandsDir())
-	if filepath.IsAbs(path) && filepath.Clean(path) == path {
-		if parent := filepath.Dir(path); parent == skills || parent == commands {
-			return checkPhysical(parent, path)
-		}
+	if parent, ok := targetFolder(path); ok {
+		return checkPhysical(parent, path)
 	}
+	skills, commands := filepath.Clean(claudeSkillsDir()), filepath.Clean(claudeCommandsDir())
 	return fmt.Errorf("the sync manifest records %s, which is not an entry directly in %s or %s.\n"+
 		"If sync ran with another CLAUDE_CONFIG_DIR, run uninstall again with that value. "+
 		"'sideshow commands sync' rewrites the record for this one and leaves the files under the other folder",
 		path, skills, commands)
+}
+
+// targetFolder returns the skills or commands folder that path is directly in,
+// when path is clean and absolute.
+func targetFolder(path string) (string, bool) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return "", false
+	}
+	parent := filepath.Dir(path)
+	return parent, parent == filepath.Clean(claudeSkillsDir()) || parent == filepath.Clean(claudeCommandsDir())
 }
 
 // checkPhysical applies the protected-state floor to where path is on disk.
@@ -193,13 +206,13 @@ func (r *PackRemoval) render() (err error) {
 	return nil
 }
 
-// cannotShow says why sideshow cannot show that it wrote what is at e.Path,
-// or "" when what is there is what sync writes.
-func (r *PackRemoval) cannotShow(e ManifestEntry) string {
+// cannotShow says why sideshow cannot show that it wrote what is at at, where
+// e.Path is on disk, or "" when what is there is what sync writes.
+func (r *PackRemoval) cannotShow(e ManifestEntry, at string) string {
 	if r.others[e.Path] {
 		return "another pack also records it"
 	}
-	base := filepath.Base(e.Path)
+	base := e.ownName()
 	parent, folder := filepath.Clean(claudeSkillsDir()), "skills"
 	var want []string
 	switch e.Kind {
@@ -219,7 +232,7 @@ func (r *PackRemoval) cannotShow(e ManifestEntry) string {
 	}
 	if filepath.Dir(e.Path) == parent {
 		for _, w := range want {
-			if sameAsWritten(w, e.Path) {
+			if sameAsWritten(w, at) {
 				return ""
 			}
 		}
@@ -263,21 +276,61 @@ func sameAsWritten(want, got string) bool {
 func (r *PackRemoval) Apply() ([]KeptEntry, error) {
 	var changed []KeptEntry
 	for _, e := range r.Remove {
+		e = e.settle()
 		if err := checkRecordedPath(e.Path); err != nil {
 			return changed, err
 		}
-		if why := r.cannotShow(e); why != "" {
-			changed = append(changed, KeptEntry{Path: e.Path, Reason: why})
+		if _, err := os.Lstat(e.Path); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
-		if err := preserve.Check(e.Path); err != nil {
+		var why string
+		noted := false
+		gone, err := removeEntry(e.Path, func(at string) bool {
+			why = r.cannotShow(e, at)
+			return why == ""
+		}, func(aside string) error {
+			noted = true
+			return rerecord(e.Path, e.movedTo(aside))
+		})
+		var unreturned *unreturnedError
+		if noted && !gone && !errors.As(err, &unreturned) {
+			// It is under its own name, so the record goes back to that.
+			err = errors.Join(err, rerecord(e.Path, e))
+		}
+		if err != nil {
 			return changed, err
 		}
-		if err := os.RemoveAll(e.Path); err != nil {
-			return changed, fmt.Errorf("remove %s: %w", e.Path, err)
+		if !gone {
+			changed = append(changed, KeptEntry{Path: e.Path, Reason: why})
 		}
 	}
 	return changed, r.dropRecords()
+}
+
+// rerecord replaces the manifest's record of path with to. The time of the
+// last sync stays, since no sync ran.
+func rerecord(path string, to ManifestEntry) error {
+	if err := pack.CheckInStore(manifestPath()); err != nil {
+		return err
+	}
+	m, err := loadManifest()
+	if err != nil {
+		return err
+	}
+	replaced := false
+	for i := range m.Entries {
+		if m.Entries[i].Pack == to.Pack && m.Entries[i].settle().Path == path {
+			m.Entries[i], replaced = to, true
+		}
+	}
+	if !replaced {
+		return fmt.Errorf("the sync record has no entry of %s at %s to update", to.Pack, path)
+	}
+	data, err := yaml.Marshal(m)
+	if err != nil {
+		return fmt.Errorf("marshal sync manifest: %w", err)
+	}
+	return atomicfile.WriteFile(manifestPath(), data, 0o644)
 }
 
 // dropRecords rewrites the manifest without the taken records. The time of
