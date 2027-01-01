@@ -67,31 +67,31 @@ func wantKept(t *testing.T, path string) {
 func TestReconcileRemovesOnlyAnEntryDirectlyInATargetFolder(t *testing.T) {
 	sep := string(filepath.Separator)
 	for name, build := range map[string]func(t *testing.T, e staleEnv) (recorded, survivor string){
-		"through a link": func(t *testing.T, e staleEnv) (string, string) {
-			mustWrite(t, filepath.Join(e.outside, "victim", "file"))
+		"not directly in skills": func(t *testing.T, e staleEnv) (string, string) {
+			mustWrite(t, filepath.Join(e.outside, "entry", "file"))
 			mustLink(t, e.outside, filepath.Join(e.config, "skills", "link"))
-			return filepath.Join(e.config, "skills", "link", "victim"), filepath.Join(e.outside, "victim", "file")
+			return filepath.Join(e.config, "skills", "link", "entry"), filepath.Join(e.outside, "entry", "file")
 		},
-		"dot dot after a link": func(t *testing.T, e staleEnv) (string, string) {
-			mustWrite(t, filepath.Join(e.outside, "victim", "file"))
+		"not a clean path": func(t *testing.T, e staleEnv) (string, string) {
+			mustWrite(t, filepath.Join(e.outside, "entry", "file"))
 			if err := os.MkdirAll(filepath.Join(e.outside, "sub"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			mustLink(t, filepath.Join(e.outside, "sub"), filepath.Join(e.config, "skills", "link"))
-			// Joined by hand: filepath.Join would clean the text.
-			return filepath.Join(e.config, "skills", "link") + sep + ".." + sep + "victim", filepath.Join(e.outside, "victim", "file")
+			// The recorded text is kept unclean.
+			return filepath.Join(e.config, "skills", "link") + sep + ".." + sep + "entry", filepath.Join(e.outside, "entry", "file")
 		},
-		"below a folder in skills": func(t *testing.T, e staleEnv) (string, string) {
+		"nested in a folder in skills": func(t *testing.T, e staleEnv) (string, string) {
 			inner := filepath.Join(e.config, "skills", "shared", "inner")
 			mustWrite(t, filepath.Join(inner, "SKILL.md"))
 			return inner, filepath.Join(inner, "SKILL.md")
 		},
-		"through a link in commands": func(t *testing.T, e staleEnv) (string, string) {
-			mustWrite(t, filepath.Join(e.outside, "victim.md"))
+		"not directly in commands": func(t *testing.T, e staleEnv) (string, string) {
+			mustWrite(t, filepath.Join(e.outside, "entry.md"))
 			mustLink(t, e.outside, filepath.Join(e.config, "commands", "link"))
-			return filepath.Join(e.config, "commands", "link", "victim.md"), filepath.Join(e.outside, "victim.md")
+			return filepath.Join(e.config, "commands", "link", "entry.md"), filepath.Join(e.outside, "entry.md")
 		},
-		"skills folder linked into protected state": func(t *testing.T, e staleEnv) (string, string) {
+		"skills folder in protected state": func(t *testing.T, e staleEnv) (string, string) {
 			protected := filepath.Join(e.outside, ".factory", "skills")
 			mustWrite(t, filepath.Join(protected, "old", "SKILL.md"))
 			mustLink(t, protected, filepath.Join(e.config, "skills"))
@@ -172,4 +172,27 @@ func TestReconcileSaysNothingAboutAPathAlreadyGone(t *testing.T) {
 	if out := captureStderr(t, func() { reconcileStale(t, "skill-dir", gone, 0) }); out != "" {
 		t.Errorf("warned about a path that is already gone: %q", out)
 	}
+}
+
+// On a file system that ignores case, a skill renamed only in case is the
+// folder this sync has just written.
+func TestReconcileKeepsAnEntryThisSyncWroteUnderAnotherCase(t *testing.T) {
+	e := newStaleEnv(t)
+	now := filepath.Join(e.config, "skills", "Name")
+	mustWrite(t, filepath.Join(now, "SKILL.md"))
+	before := filepath.Join(e.config, "skills", "name")
+	if _, err := os.Lstat(before); err != nil {
+		t.Skip("this file system tells the two spellings apart")
+	}
+	if err := saveManifest([]ManifestEntry{{Pack: "demo", Version: "1.0.0", Kind: "skill-dir", Path: before}}); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := reconcile([]ManifestEntry{{Pack: "demo", Version: "1.1.0", Kind: "skill-dir", Path: now}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(removed) != 0 {
+		t.Errorf("reported removals: %v", removed)
+	}
+	wantKept(t, filepath.Join(now, "SKILL.md"))
 }
