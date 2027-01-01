@@ -407,13 +407,13 @@ func TestSetupRefusesActivationForASourceEnableCannotBind(t *testing.T) {
 	}
 }
 
-func TestSetupDryRunSaysEnableChecksComeLater(t *testing.T) {
+func TestSetupDryRunSaysWritingCanStillFail(t *testing.T) {
 	t.Parallel()
 	e := newSetupEnv(t)
 	e.lock(t, lockFor(rc1, true, ""))
 	out, code := e.run(t, "setup", "--dry-run", "--from", "vsdd-factory="+pluginSource(t, rc1))
 	wantExit(t, code, out, true)
-	wantText(t, out, "enable runs its own checks only when it is done")
+	wantText(t, out, "writing can still fail on the real run")
 }
 
 // nothingChanged fails if setup wrote to the store, registry, ledger or repo.

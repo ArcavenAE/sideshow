@@ -101,76 +101,11 @@ func Enable(opts Options) error {
 		fmt.Printf("note: %s does not declare per_repo_required; per-repo enable proceeds anyway\n", opts.Pack)
 	}
 
-	inv, err := bindings.DiscoverPluginLayout(pack.InstalledPack{Name: opts.Pack, Version: opts.Version, Path: storeRoot})
+	checked, err := preflight(opts, storeRoot, prefix, perRepoRequired)
 	if err != nil {
 		return err
 	}
-
-	// Before anything is written, in the repo or the store.
-	destinations, err := enableDestinations(opts, inv, prefix)
-	if err != nil {
-		return err
-	}
-	if err := checkInside(opts.RepoDir, opts.AllowOutside, destinations...); err != nil {
-		return err
-	}
-
-	// Preflight: refuse on any ERROR; soft factory signals pass only
-	// under the explicit override.
-	report, err := coexistcheck.Run(coexistcheck.Options{
-		RepoDir:         opts.RepoDir,
-		Pack:            opts.Pack,
-		Prefix:          prefix,
-		StoreRoot:       storeRoot,
-		Inventory:       inv,
-		ConfigDir:       opts.ConfigDir,
-		LedgerPath:      opts.LedgerPath,
-		PerRepoRequired: perRepoRequired,
-		Now:             opts.Now,
-	})
-	if err != nil {
-		return err
-	}
-	guard := factoryguard.CheckRepo(opts.RepoDir, opts.Now)
-	if guard.HardRefusal() {
-		return fmt.Errorf("enable refused:\n%s", guard.Refusal())
-	}
-	if guard.InFlight() && !opts.OverrideStaleLock {
-		return fmt.Errorf("enable refused (pass --override-stale-lock to proceed past these):\n%s", guard.Refusal())
-	}
-	if report.Refuse() {
-		var lines []string
-		for _, r := range report.Results {
-			if r.Severity == foreign.Error && r.Check != 2 {
-				lines = append(lines, fmt.Sprintf("[%d %s] %s", r.Check, r.Name, r.Detail))
-			}
-		}
-		if len(lines) > 0 {
-			// An earlier enable of this pack in this repo leaves a ledger
-			// row; when the repo was deleted or reset without disable, the
-			// checks below describe that row, not this repo (aae-orc-v0i1i).
-			if led, ledErr := ledger.Load(opts.LedgerPath); ledErr == nil {
-				if row := led.RepoRow(opts.RepoDir, opts.Pack); row != nil {
-					lines = append([]string{fmt.Sprintf(
-						"the ledger row from an earlier enable of %s %s here (%s) is still present, so the checks below describe that enable, not this repo; run 'sideshow disable %s' in this repo to clear the row, then enable again",
-						opts.Pack, row.Version, row.EnabledAt, opts.Pack)}, lines...)
-				}
-			}
-			return fmt.Errorf("enable refused by coexist-check:\n%s", strings.Join(lines, "\n"))
-		}
-	}
-
-	platform, err := detectPlatform()
-	if err != nil {
-		return err
-	}
-	entries, err := hookEntries(storeRoot, platform)
-	if err != nil {
-		return err
-	}
-	if err := verifyDispatcher(storeRoot, platform); err != nil {
-		return err
-	}
+	inv, platform, entries := checked.inv, checked.platform, checked.entries
 
 	// Render the bound variant (transforms, .51) and materialize from
 	// it (.48), then the compat symlink (.58).
@@ -282,6 +217,102 @@ func Enable(opts Options) error {
 	fmt.Printf("enabled %s %s in %s (scope %s, platform %s): %d artifacts, %d hook events\n",
 		opts.Pack, row.Version, opts.RepoDir, opts.Scope, platform, len(artifacts), len(entries))
 	return nil
+}
+
+type preflightResult struct {
+	inv      *bindings.PluginInventory
+	platform string
+	entries  []bindings.HookEntry
+}
+
+// Preflight runs every check Enable makes before it writes, against a pack root
+// that need not be installed yet. It writes nothing.
+func Preflight(opts Options, root string) error {
+	if err := opts.normalize(); err != nil {
+		return err
+	}
+	act, err := pack.LoadActivation(root)
+	if err != nil {
+		return fmt.Errorf("activation unreadable for %s: %w", opts.Pack, err)
+	}
+	_, err = preflight(opts, root, act.Prefix(opts.Pack), act != nil && act.PerRepoRequired)
+	return err
+}
+
+func preflight(opts Options, storeRoot, prefix string, perRepoRequired bool) (preflightResult, error) {
+	var none preflightResult
+	inv, err := bindings.DiscoverPluginLayout(pack.InstalledPack{Name: opts.Pack, Version: opts.Version, Path: storeRoot})
+	if err != nil {
+		return none, err
+	}
+
+	// Before anything is written, in the repo or the store.
+	destinations, err := enableDestinations(opts, inv, prefix)
+	if err != nil {
+		return none, err
+	}
+	if err := checkInside(opts.RepoDir, opts.AllowOutside, destinations...); err != nil {
+		return none, err
+	}
+
+	// Preflight: refuse on any ERROR; soft factory signals pass only
+	// under the explicit override.
+	report, err := coexistcheck.Run(coexistcheck.Options{
+		RepoDir:         opts.RepoDir,
+		Pack:            opts.Pack,
+		Prefix:          prefix,
+		StoreRoot:       storeRoot,
+		Inventory:       inv,
+		ConfigDir:       opts.ConfigDir,
+		LedgerPath:      opts.LedgerPath,
+		PerRepoRequired: perRepoRequired,
+		Now:             opts.Now,
+	})
+	if err != nil {
+		return none, err
+	}
+	guard := factoryguard.CheckRepo(opts.RepoDir, opts.Now)
+	if guard.HardRefusal() {
+		return none, fmt.Errorf("enable refused:\n%s", guard.Refusal())
+	}
+	if guard.InFlight() && !opts.OverrideStaleLock {
+		return none, fmt.Errorf("enable refused (pass --override-stale-lock to proceed past these):\n%s", guard.Refusal())
+	}
+	if report.Refuse() {
+		var lines []string
+		for _, r := range report.Results {
+			if r.Severity == foreign.Error && r.Check != 2 {
+				lines = append(lines, fmt.Sprintf("[%d %s] %s", r.Check, r.Name, r.Detail))
+			}
+		}
+		if len(lines) > 0 {
+			// An earlier enable of this pack in this repo leaves a ledger
+			// row; when the repo was deleted or reset without disable, the
+			// checks below describe that row, not this repo (aae-orc-v0i1i).
+			if led, ledErr := ledger.Load(opts.LedgerPath); ledErr == nil {
+				if row := led.RepoRow(opts.RepoDir, opts.Pack); row != nil {
+					lines = append([]string{fmt.Sprintf(
+						"the ledger row from an earlier enable of %s %s here (%s) is still present, so the checks below describe that enable, not this repo; run 'sideshow disable %s' in this repo to clear the row, then enable again",
+						opts.Pack, row.Version, row.EnabledAt, opts.Pack)}, lines...)
+				}
+			}
+			return none, fmt.Errorf("enable refused by coexist-check:\n%s", strings.Join(lines, "\n"))
+		}
+	}
+
+	platform, err := detectPlatform()
+	if err != nil {
+		return none, err
+	}
+	entries, err := hookEntries(storeRoot, platform)
+	if err != nil {
+		return none, err
+	}
+	if err := verifyDispatcher(storeRoot, platform); err != nil {
+		return none, err
+	}
+
+	return preflightResult{inv: inv, platform: platform, entries: entries}, nil
 }
 
 // Disable reverses an enable exactly: hook chain unmerge, env shim

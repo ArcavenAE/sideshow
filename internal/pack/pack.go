@@ -564,6 +564,28 @@ func InstallUnfinished(name, version string) (bool, error) {
 	return true, nil
 }
 
+// IsLibrary reports whether a source is a library, which Install handles on a
+// path of its own.
+func IsLibrary(sourcePath string) bool { return hasFile(sourcePath, libraryFile) }
+
+// CheckSource runs, without writing, the checks Install makes on a pack source.
+func CheckSource(name, sourcePath string) error {
+	if err := ValidateShape(sourcePath); err != nil {
+		return err
+	}
+	if _, err := ValidateName(name, sourcePath); err != nil {
+		return err
+	}
+	if err := ValidateKind(name, sourcePath); err != nil {
+		return err
+	}
+	// The copy keeps exec bits, so the source answers for the installed tree.
+	if _, err := verifyExecManifest(sourcePath, sourcePath); err != nil {
+		return err
+	}
+	return nil
+}
+
 // InstallFromLocal installs a pack from a local path and refuses to
 // replace an installed version. See Install.
 func InstallFromLocal(name, sourcePath string, activate bool) error {
@@ -670,7 +692,7 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 			)
 		}
 	}
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(destDir), 0o755); err != nil {
 		return fmt.Errorf("create pack dir: %w", err)
 	}
 	// Written before the copy and removed once it is verified, so a copy that
@@ -678,6 +700,10 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 	marker := unfinishedMarker(name, version)
 	if err := os.WriteFile(marker, nil, 0o644); err != nil {
 		return fmt.Errorf("mark install of %s %s: %w", name, version, err)
+	}
+	// After the marker, so there is no version folder without one.
+	if err := os.MkdirAll(destDir, 0o755); err != nil {
+		return fmt.Errorf("create pack dir: %w", err)
 	}
 
 	// Unlock-write-refreeze envelope (aae-orc-dihj). A reinstall over a

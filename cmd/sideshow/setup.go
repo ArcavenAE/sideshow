@@ -141,6 +141,10 @@ func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.
 		switch row := led.RepoRow(opts.repoDir, name); {
 		case row == nil:
 			step.enable = true
+		case row.Version == want.Version && row.SettingsScope != string(bindings.ScopeLocal):
+			return step, nil, fmt.Errorf(
+				"%s %s is enabled here at scope %s, and setup enables at scope local; run 'sideshow disable %s' here, then 'sideshow setup' again",
+				name, row.Version, row.SettingsScope, name)
 		case row.Version == want.Version:
 			missing, err := enable.MissingFromRepo(opts.repoDir, name, *row)
 			if err != nil {
@@ -166,10 +170,20 @@ func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.
 	if err != nil {
 		return step, nil, err
 	}
-	if slices.Contains(versions, want.Version) && !unfinished {
+	from := opts.from[name]
+	if unfinished {
+		source := from
+		if source == "" {
+			source = "<release folder>"
+		}
+		return step, nil, fmt.Errorf(
+			"an earlier install of %s %s did not finish. Write over it with 'sideshow install %s --from %s --force', then run 'sideshow setup' again",
+			name, want.Version, name, source)
+	}
+	if slices.Contains(versions, want.Version) {
 		if step.enable {
 			dir := filepath.Join(pack.PacksDir(), name, want.Version)
-			if err := checkCanEnable(name, dir, dir); err != nil {
+			if err := checkCanEnable(opts, name, want.Version, dir, dir); err != nil {
 				return step, nil, err
 			}
 		}
@@ -183,12 +197,6 @@ func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.
 		return step, nil, nil
 	}
 
-	from := opts.from[name]
-	if from == "" && unfinished {
-		return step, nil, fmt.Errorf(
-			"an earlier install of %s %s did not finish; run 'sideshow setup --from %s=<release folder>' to complete it",
-			name, want.Version, name)
-	}
 	if from == "" {
 		return step, nil, fmt.Errorf(
 			"%s %s is not installed. Download its release, then run 'sideshow setup --from %s=<release folder>':\n"+
@@ -197,8 +205,7 @@ func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.
 	}
 
 	step.installFrom = from
-	// Force writes over a copy that did not finish; it deletes nothing.
-	step.install = &pack.InstallOptions{Activate: false, Force: unfinished}
+	step.install = &pack.InstallOptions{Activate: false}
 	var cleanup func()
 	if _, _, ok := release.Locate(from); ok {
 		verifier, err := installVerifier()
@@ -218,22 +225,37 @@ func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.
 		return step, nil, fmt.Errorf("%s: %s pins a sha256, which only a signed release can satisfy; %s is not one", name, lockfile.Name, from)
 	}
 
+	// A library stamps its own version and has checks of its own, so setup
+	// cannot say ahead of time what installing one would publish.
+	if pack.IsLibrary(step.installFrom) {
+		return step, cleanup, fmt.Errorf("%s: %s is a library, and setup does not install libraries; use 'sideshow install %s --from %s'", name, from, name, from)
+	}
 	if got := pack.DetectVersion(step.installFrom); got != want.Version {
 		return step, cleanup, fmt.Errorf("%s: %s pins %s, but %s holds %s", name, lockfile.Name, want.Version, from, got)
 	}
+	if err := pack.CheckSource(name, step.installFrom); err != nil {
+		return step, cleanup, fmt.Errorf("%s: %w", name, err)
+	}
 	if step.enable {
-		if err := checkCanEnable(name, step.installFrom, from); err != nil {
+		if err := checkCanEnable(opts, name, want.Version, step.installFrom, from); err != nil {
 			return step, cleanup, err
 		}
 	}
 	return step, cleanup, nil
 }
 
-// checkCanEnable refuses, before anything is written, a pack that enable can
-// never bind. Enable's other checks need the installed copy and run later.
-func checkCanEnable(name, root, shown string) error {
+// checkCanEnable runs enable's own checks before anything is written.
+func checkCanEnable(opts *setupOptions, name, version, root, shown string) error {
 	if !bindings.IsPluginLayout(root) {
 		return fmt.Errorf("%s: %s asks for activation, but %s is not a plugin-layout pack, which enable needs", name, lockfile.Name, shown)
+	}
+	if err := enable.Preflight(enable.Options{
+		Pack:         name,
+		Version:      version,
+		RepoDir:      opts.repoDir,
+		AllowOutside: opts.allowOutside,
+	}, root); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
 }
@@ -270,7 +292,7 @@ func applySetup(s setupStep, opts *setupOptions) error {
 			fmt.Printf("would install %s %s\n", s.name, s.want.Version)
 		}
 		if s.enable {
-			fmt.Printf("would enable %s %s in %s (enable runs its own checks only when it is done)\n", s.name, s.want.Version, opts.repoDir)
+			fmt.Printf("would enable %s %s in %s (writing can still fail on the real run)\n", s.name, s.want.Version, opts.repoDir)
 		}
 		if s.install == nil && !s.enable {
 			fmt.Printf("%s %s: nothing to do\n", s.name, s.want.Version)

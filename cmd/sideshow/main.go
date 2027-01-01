@@ -125,8 +125,8 @@ Install and enable what the repo's sideshow.lock declares.
 Flags:
   --repo <path>          Repo to set up (default: current directory)
   --from <pack>=<path>   Release folder for a pack that is not installed (repeatable)
-  --dry-run              Check the lock and sources and say what would change.
-                         Enable's own checks run only on the real run.
+  --dry-run              Run the checks and say what would change. Writing the
+                         store and the repo can still fail on the real run.
   --allow-outside <path> Allow a write outside the repo at this path (repeatable)
 `,
 	"disable": `Usage: sideshow disable <pack> [--repo <path>] [--override-stale-lock] [--allow-outside <path>]...
