@@ -589,3 +589,30 @@ func TestSetupRefusesAnOversizedLock(t *testing.T) {
 	wantExit(t, code, out, false)
 	wantText(t, out, "too large")
 }
+
+func TestSetupRefusesADamagedRegistryBeforeWriting(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	writeSetupFile(t, filepath.Join(e.data, "registry.yaml"), "\x00{{{", 0o644)
+	out, code := e.run(t, "setup", "--from", "vsdd-factory="+pluginSource(t, rc1))
+	wantExit(t, code, out, false)
+	wantText(t, out, "setup changed nothing", "parse registry")
+	if e.installed(rc1) {
+		t.Errorf("a refused setup left the version in the store")
+	}
+}
+
+func TestSetupRefusesATruncatedPluginManifest(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	src := pluginSource(t, rc1)
+	writeSetupFile(t, filepath.Join(src, ".claude-plugin", "plugin.json"), `{"name": "vsdd-fac`, 0o644)
+	out, code := e.run(t, "setup", "--from", "vsdd-factory="+src)
+	wantExit(t, code, out, false)
+	wantText(t, out, "plugin.json")
+	if e.installed(rc1) {
+		t.Errorf("a refused setup left the version in the store")
+	}
+}
