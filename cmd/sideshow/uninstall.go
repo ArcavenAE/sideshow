@@ -146,7 +146,13 @@ func offerAfterLastPack() error {
 	} else {
 		files = append(files, project)
 	}
-	return offerPermissionRemoval(os.Stdin, os.Stdout, stdinIsTerminal(), pack.PacksDir(), files)
+	return offerPermissionRemoval(os.Stdin, os.Stdout, stdinIsTerminal(), pack.PacksDir(), files, packInstalled)
+}
+
+// packInstalled reports whether the registry has any pack.
+func packInstalled() (bool, error) {
+	packs, err := pack.List()
+	return len(packs) > 0, err
 }
 
 // checkSpelling refuses a pack name that reaches a store folder spelled

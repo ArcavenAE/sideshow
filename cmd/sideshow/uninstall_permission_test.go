@@ -9,6 +9,9 @@ import (
 	"testing"
 )
 
+// noPack is the registry still empty at the time of the yes.
+func noPack() (bool, error) { return false, nil }
+
 // permissionFile writes a settings file with both forms of the store rule and
 // one rule of the user's own.
 func permissionFile(t *testing.T, path, packsDir string) {
@@ -64,7 +67,7 @@ func TestOfferPermissionRemoval(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out strings.Builder
-			if err := offerPermissionRemoval(strings.NewReader(c.answer), &out, c.terminal, "/store/packs", []string{file}); err != nil {
+			if err := offerPermissionRemoval(strings.NewReader(c.answer), &out, c.terminal, "/store/packs", []string{file}, noPack); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(out.String(), "Read(//store/packs/)") {
@@ -98,7 +101,7 @@ func TestOfferPermissionRemovalLeavesAFileWithoutTheRule(t *testing.T) {
 	const own = `{"permissions":{"allow":["Bash(ls)"]}}`
 	writeSetupFile(t, without, own, 0o644)
 	var out strings.Builder
-	if err := offerPermissionRemoval(strings.NewReader("y\ny\n"), &out, true, "/store/packs", []string{without, with}); err != nil {
+	if err := offerPermissionRemoval(strings.NewReader("y\ny\n"), &out, true, "/store/packs", []string{without, with}, noPack); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(out.String(), without) {
@@ -199,7 +202,7 @@ func TestOfferPermissionRemovalCutsOnlyTheRule(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "settings.json")
 			writeSetupFile(t, file, c.before, 0o644)
 			var out strings.Builder
-			if err := offerPermissionRemoval(strings.NewReader("y\n"), &out, true, "/store/packs", []string{file}); err != nil {
+			if err := offerPermissionRemoval(strings.NewReader("y\n"), &out, true, "/store/packs", []string{file}, noPack); err != nil {
 				t.Fatal(err)
 			}
 			if data, err := os.ReadFile(file); err != nil || string(data) != c.after {
@@ -216,7 +219,7 @@ func TestOfferPermissionRemovalLeavesAReadOnlyFile(t *testing.T) {
 	const own = `{"permissions":{"allow":["Read(//store/packs/)"]}}`
 	writeSetupFile(t, file, own, 0o444)
 	var out strings.Builder
-	if err := offerPermissionRemoval(strings.NewReader("y\n"), &out, true, "/store/packs", []string{file}); err != nil {
+	if err := offerPermissionRemoval(strings.NewReader("y\n"), &out, true, "/store/packs", []string{file}, noPack); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(file); err != nil || string(data) != own {
@@ -224,5 +227,54 @@ func TestOfferPermissionRemovalLeavesAReadOnlyFile(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "read-only") {
 		t.Errorf("nothing says why it stays: %q", out.String())
+	}
+}
+
+// A pack installed while the question was open needs the rule, so a yes
+// leaves it.
+func TestOfferPermissionRemovalKeepsTheRuleWhenAPackWasInstalled(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	permissionFile(t, file, "/store/packs")
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	installed := func() (bool, error) { return true, nil }
+	if err := offerPermissionRemoval(strings.NewReader("y\n"), &out, true, "/store/packs", []string{file}, installed); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.ReadFile(file); err != nil || string(after) != string(before) {
+		t.Errorf("the rule a new pack needs was removed: %s %v", after, err)
+	}
+	if !strings.Contains(out.String(), "a pack was installed") {
+		t.Errorf("nothing says why it stays: %q", out.String())
+	}
+}
+
+// The warning for a folder settings file that leads outside names what to do,
+// and offers no option that uninstall does not have.
+func TestUninstallWarnsAboutAFolderSettingsFileThatLeadsOutside(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	outside := filepath.Join(t.TempDir(), "settings.local.json")
+	permissionFile(t, outside, filepath.Join(e.data, "packs"))
+	link := filepath.Join(e.repo, ".claude", "settings.local.json")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	out, code := e.run(t, "uninstall", "demo", "--yes")
+	wantExit(t, code, out, true)
+	wantText(t, out, ".claude/settings.local.json leads outside this folder, so it was not checked for the permission",
+		"look for Read(/"+filepath.Join(e.data, "packs")+"/) there yourself")
+	for _, no := range []string{"--allow-outside", "nothing written"} {
+		if strings.Contains(out, no) {
+			t.Errorf("output says %q\n%s", no, out)
+		}
 	}
 }

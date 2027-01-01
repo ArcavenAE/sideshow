@@ -15,7 +15,7 @@ import (
 // answer, closed input and a stdin that is no terminal all leave it. A file
 // that cannot be read or written is reported and left, since the uninstall
 // itself is already done.
-func offerPermissionRemoval(in io.Reader, out io.Writer, isTerminal bool, packsDir string, files []string) error {
+func offerPermissionRemoval(in io.Reader, out io.Writer, isTerminal bool, packsDir string, files []string, _ func() (bool, error)) error {
 	dir := strings.TrimSuffix(packsDir, "/") + "/"
 	// The anchored form, and the one an earlier install wrote.
 	paths := []string{"/" + dir, dir}
