@@ -27,13 +27,13 @@ func offerPermissionRemoval(in io.Reader, out io.Writer, isTerminal bool, packsD
 			continue
 		}
 		allow := settings.GetAllowList()
-		var found, rules []string
+		var rules []string
 		for _, p := range paths {
 			if rule := "Read(" + p + ")"; slices.Contains(allow, rule) {
-				found, rules = append(found, p), append(rules, rule)
+				rules = append(rules, rule)
 			}
 		}
-		if len(found) == 0 {
+		if len(rules) == 0 {
 			continue
 		}
 		_, _ = fmt.Fprintf(out, "\nNo pack is left, and %s still allows %s\n", file, strings.Join(rules, " and "))
@@ -47,10 +47,7 @@ func offerPermissionRemoval(in io.Reader, out io.Writer, isTerminal bool, packsD
 			_, _ = fmt.Fprintln(out, "\nLeft in place.")
 			continue
 		}
-		for _, p := range found {
-			settings.RemoveReadPermission(p)
-		}
-		if err := settings.Save(file); err != nil {
+		if err := permissions.CutAllowRules(file, rules); err != nil {
 			_, _ = fmt.Fprintf(out, "warning: %s: %v\n", file, err)
 			continue
 		}
