@@ -112,12 +112,14 @@ prefix, `vsdd` for vsdd-factory:
 /plugins/vsdd-factory
 ```
 
-It checks the lock, the store, the ledger and each source for every declared
-pack before changing anything. `enable` runs its own checks only after the
-install, so it can still refuse at that point, and `--dry-run` does not
-predict that. An install that did not finish is completed from `--from` or
-refused. A repo that is recorded as enabled but has lost the files (a fresh
-clone at a used path) is refused: run `sideshow disable <pack>`, then `setup`.
+Before changing anything it checks the lock, the store, the ledger, each
+source and, where activation is asked for, everything `enable` checks before it
+writes. What can still fail is the writing itself, which `--dry-run` does not
+try. An install that did not finish is refused with the `sideshow install
+--force` command that writes over it; `setup` never does that by itself. A repo
+recorded as enabled is refused when recorded files are missing (a fresh clone
+at a used path) or when it was enabled at scope `project`. Libraries are not
+installed by `setup`.
 It refuses when
 another version is already enabled in the repo (run `sideshow disable <pack>`
 first), when a `--from` path holds another version, and on an unknown key or
