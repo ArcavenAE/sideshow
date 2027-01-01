@@ -100,6 +100,10 @@ What `setup` does, for each declared pack:
   keep out of git. The committed `.claude/settings.json` is not written.
 - Never activates a persona and writes no Claude Code permissions.
 
+A lock may declare several packs, but **only one of them may set
+`activation_required = true`**: each enabled pack sets `CLAUDE_PLUGIN_ROOT` in
+the repo, which holds one value. `setup` refuses a lock that asks for two.
+
 `setup` writes links with absolute paths into the repo. Git would commit them,
 and they would dangle on the next machine, so ignore them (no trailing slash:
 git does not match a link against one). The prefix is the pack's binding
@@ -112,10 +116,11 @@ prefix, `vsdd` for vsdd-factory:
 /plugins/vsdd-factory
 ```
 
-Before changing anything it checks the lock, the store, the ledger, each
-source and, where activation is asked for, everything `enable` checks before it
+Before changing anything it checks the lock, the store, the registry, the
+ledger, each source (verifying a signed release unpacks it to temporary
+storage) and, where activation is asked for, everything `enable` checks before it
 writes. What can still fail is the writing itself, which `--dry-run` does not
-try. An install that did not finish is refused with the `sideshow install
+try. An install that did not finish, or is still running, is refused with the `sideshow install
 --force` command that writes over it; `setup` never does that by itself. A repo
 recorded as enabled is refused when recorded files are missing (a fresh clone
 at a used path) or when it was enabled at scope `project`. Libraries are not

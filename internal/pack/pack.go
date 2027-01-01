@@ -185,6 +185,9 @@ func (r *Registry) Save() error {
 // to emit installer output. ValidateShape detects this case and returns
 // a specific error pointing at the next step.
 func ValidateShape(sourcePath string) error {
+	if err := validatePluginManifest(sourcePath); err != nil {
+		return err
+	}
 	if hasFile(sourcePath, "_config", "manifest.yaml") ||
 		hasFile(sourcePath, "_bmad", "_config", "manifest.yaml") {
 		return nil
@@ -480,6 +483,10 @@ func Activate(name, version string) error {
 		return fmt.Errorf("pack %s version %q starts with a dot: dot entries are staging leftovers, not installed versions", name, version)
 	}
 	versionDir := filepath.Join(PacksDir(), name, version)
+	// current is written beside the version, so that folder must be in place.
+	if err := CheckInStore(versionDir); err != nil {
+		return err
+	}
 	info, err := os.Stat(versionDir)
 	if err != nil || !info.IsDir() {
 		return fmt.Errorf("pack %s version %s is not installed at %s (run 'sideshow list' to see installed versions)", name, version, versionDir)
@@ -587,7 +594,14 @@ func CheckSource(name, sourcePath string) error {
 		return err
 	}
 	// The copy keeps exec bits, so the source answers for the installed tree.
-	if _, err := verifyExecManifest(sourcePath, sourcePath); err != nil {
+	// A sibling layout installs _bmad/ at the pack root, and .claude/ as is.
+	installedFrom := func(rel string) string {
+		if hasInstallerSiblingLayout(sourcePath) && !strings.HasPrefix(rel, ".claude/") {
+			return filepath.Join(sourcePath, "_bmad", filepath.FromSlash(rel))
+		}
+		return filepath.Join(sourcePath, filepath.FromSlash(rel))
+	}
+	if _, err := checkExecManifest(sourcePath, sourcePath, installedFrom); err != nil {
 		return err
 	}
 	return nil
@@ -666,6 +680,11 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 		return err
 	}
 
+	// A registry that cannot be read stops the install before it writes.
+	if _, err := LoadRegistry(); err != nil {
+		return err
+	}
+
 	// Detect bmad installer-output sibling layout. The upstream
 	// installer (npx bmad-method install --output-folder X) writes
 	// X/_bmad/ (pack content) AND X/.claude/ (IDE bindings) as siblings.
@@ -702,13 +721,17 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 			)
 		}
 	}
+	// The copy writes through a link, and an install never makes one.
+	if err := refuseLinksIn(destDir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(destDir), 0o755); err != nil {
 		return fmt.Errorf("create pack dir: %w", err)
 	}
 	// Written before the copy and removed once it is verified, so a copy that
 	// fails or is killed leaves a sign that this version is not whole.
 	marker := unfinishedMarker(name, version)
-	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+	if err := createMarker(marker); err != nil {
 		return fmt.Errorf("mark install of %s %s: %w", name, version, err)
 	}
 	// After the marker, so there is no version folder without one.
@@ -802,8 +825,15 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 		fmt.Printf("Exec bits not checked: no exec manifest (%s) in this pack.\n", execManifestName)
 	}
 
-	if err := os.Remove(marker); err != nil {
-		return fmt.Errorf("record the finished install of %s %s: %w", name, version, err)
+	// The mark goes last: anything that stops the install before this leaves it.
+	finish := func() error {
+		if err := FreezeTree(destDir); err != nil {
+			return fmt.Errorf("freeze store %s: %w", destDir, err)
+		}
+		if err := os.Remove(marker); err != nil {
+			return fmt.Errorf("record the finished install of %s %s: %w", name, version, err)
+		}
+		return nil
 	}
 
 	activation, err := LoadActivation(destDir)
@@ -822,7 +852,7 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 		printUndeclaredNameNote(undeclared, name)
 		fmt.Printf("Not activated: current stays as-is. Run 'sideshow use %s %s' to activate.\n", name, version)
 		activation.PrintInstallNotice()
-		return nil
+		return finish()
 	}
 	if err := flipCurrent(currentLink, version); err != nil {
 		return fmt.Errorf("create current symlink: %w", err)
@@ -867,7 +897,36 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 	} else {
 		fmt.Println("Run 'sideshow commands sync' to update Claude Code commands.")
 	}
-	return nil
+	return finish()
+}
+
+// createMarker makes the mark as a new file, so a link left at its name is
+// replaced and never written through.
+func createMarker(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// refuseLinksIn refuses a version folder that holds a link.
+func refuseLinksIn(dir string) error {
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) && path == dir {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a link, which sideshow install does not make; remove it, then install again", path)
+		}
+		return nil
+	})
 }
 
 // execManifestName is the optional executable census emitted by the
@@ -881,6 +940,14 @@ const execManifestName = "exec-manifest.txt"
 // the caller can say that no exec bits were verified. Any listed path
 // that is missing or non-executable after install is an error.
 func verifyExecManifest(sourcePath, destDir string) (checked bool, err error) {
+	return checkExecManifest(sourcePath, destDir, func(rel string) string {
+		return filepath.Join(destDir, filepath.FromSlash(rel))
+	})
+}
+
+// checkExecManifest is verifyExecManifest with at naming the file each census
+// line stands for; destDir is only named in the error.
+func checkExecManifest(sourcePath, destDir string, at func(string) string) (checked bool, err error) {
 	data, err := os.ReadFile(filepath.Join(sourcePath, execManifestName))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -895,7 +962,7 @@ func verifyExecManifest(sourcePath, destDir string) (checked bool, err error) {
 		if rel == "" || strings.HasPrefix(rel, "#") {
 			continue
 		}
-		info, err := os.Stat(filepath.Join(destDir, filepath.FromSlash(rel)))
+		info, err := os.Stat(at(rel))
 		switch {
 		case err != nil:
 			drift = append(drift, rel+" (missing)")
@@ -980,4 +1047,20 @@ func chmodTree(root string, transform func(os.FileMode) os.FileMode) error {
 		}
 		return nil
 	})
+}
+
+// validatePluginManifest refuses a plugin manifest that is not a JSON object.
+func validatePluginManifest(sourcePath string) error {
+	data, err := os.ReadFile(filepath.Join(sourcePath, ".claude-plugin", "plugin.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read .claude-plugin/plugin.json: %w", err)
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return fmt.Errorf("parse .claude-plugin/plugin.json: %w", err)
+	}
+	return nil
 }

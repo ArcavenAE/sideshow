@@ -34,7 +34,7 @@ func MissingFromRepo(repoDir, packName string, row ledger.Row) ([]string, error)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("read %s: %w", settings, err)
 	}
-	if !strings.Contains(string(data), "sideshow:"+packName) {
+	if !strings.Contains(string(data), `"sideshow:`+packName+`"`) {
 		missing = append(missing, "the hook entries in "+filepath.Join(".claude", filepath.Base(settings)))
 	}
 	return missing, nil

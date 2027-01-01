@@ -109,6 +109,21 @@ func runSetup(args []string) error {
 		return err
 	}
 
+	// Checks that cover the whole lock, before any pack is planned.
+	if _, err := pack.LoadRegistry(); err != nil {
+		return fmt.Errorf("setup changed nothing:\n%w", err)
+	}
+	var activating []string
+	for _, name := range lock.Names() {
+		if lock.Packs[name].ActivationRequired {
+			activating = append(activating, name)
+		}
+	}
+	if len(activating) > 1 {
+		return fmt.Errorf("setup changed nothing:\nonly one pack in a repo can be enabled, since each sets CLAUDE_PLUGIN_ROOT; %s asks for activation of %s",
+			lockfile.Name, strings.Join(activating, ", "))
+	}
+
 	var steps []setupStep
 	var refusals []string
 	for _, name := range lock.Names() {
@@ -190,7 +205,7 @@ func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.
 			source = "<release folder>"
 		}
 		return step, nil, fmt.Errorf(
-			"an earlier install of %s %s did not finish. Write over it with 'sideshow install %s --from %s --force', then run 'sideshow setup' again",
+			"an earlier install of %s %s did not finish, or is still running. Write over it with 'sideshow install %s --from %s --force', then run 'sideshow setup' again",
 			name, want.Version, name, source)
 	}
 	if slices.Contains(installed, want.Version) {
@@ -262,11 +277,17 @@ func checkCanEnable(opts *setupOptions, name, version, root, shown string) error
 	if !bindings.IsPluginLayout(root) {
 		return fmt.Errorf("%s: %s asks for activation, but %s is not a plugin-layout pack, which enable needs", name, lockfile.Name, shown)
 	}
+	installed, err := pack.OnDisk(filepath.Join(pack.PacksDir(), name, version))
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
 	if err := enable.Preflight(enable.Options{
-		Pack:         name,
-		Version:      version,
-		RepoDir:      opts.repoDir,
-		AllowOutside: opts.allowOutside,
+		InstalledRoot:  installed,
+		NoOverrideFlag: true,
+		Pack:           name,
+		Version:        version,
+		RepoDir:        opts.repoDir,
+		AllowOutside:   opts.allowOutside,
 	}, root); err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}

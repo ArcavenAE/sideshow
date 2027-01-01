@@ -6,38 +6,44 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
+
+	"github.com/ArcavenAE/sideshow/internal/preserve"
 )
 
-// CheckInStore refuses a path whose physical location is outside the store,
-// which a link below the store root can cause. The root itself may be a link.
-// Callers run it before they create or remove anything at path.
+// CheckInStore refuses a path that is not at its own place in the store on
+// disk, or that lies in protected state there. A link below the store root can
+// cause either; the root itself may be a link. Callers run it before they
+// create or remove anything at path.
 func CheckInStore(path string) error {
-	_, err := InStore(path)
-	return err
+	root, err := filepath.Abs(SideshowDir())
+	if err != nil {
+		return fmt.Errorf("resolve store root: %w", err)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", path, err)
+	}
+	named, err := filepath.Rel(root, abs)
+	if err != nil || !filepath.IsLocal(named) {
+		return fmt.Errorf("%s is outside the store %s", path, root)
+	}
+	realRoot, err := OnDisk(root)
+	if err != nil {
+		return fmt.Errorf("resolve store root: %w", err)
+	}
+	onDisk, err := OnDisk(abs)
+	if err != nil {
+		return fmt.Errorf("%s resolves outside the store or cannot be resolved: %w", path, err)
+	}
+	if onDisk != filepath.Join(realRoot, named) {
+		return fmt.Errorf("%s leads to %s, which is outside the store or not at its own place in it", path, onDisk)
+	}
+	return preserve.Check(onDisk)
 }
 
-// InStore is CheckInStore that also returns where path is on disk, relative to
-// the store root.
-func InStore(path string) (string, error) {
-	root, err := resolveExisting(SideshowDir())
-	if err != nil {
-		return "", fmt.Errorf("resolve store root: %w", err)
-	}
-	real, err := resolveExisting(path)
-	if err != nil {
-		return "", fmt.Errorf("%s resolves outside the store or cannot be resolved: %w", path, err)
-	}
-	rel, err := filepath.Rel(root, real)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("%s leads to %s, outside the store %s", path, real, root)
-	}
-	return rel, nil
-}
-
-// resolveExisting follows the links in the part of path that exists and
+// OnDisk follows the links in the part of path that exists and
 // appends the rest. A link with no target is an error.
-func resolveExisting(path string) (string, error) {
+func OnDisk(path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
