@@ -37,11 +37,18 @@ const (
 	// workflow (build-pack or release-pack) or the re-attest workflow of
 	// sideshow-packs, run from main.
 	AttestIdentityRegexp = `^https://github\.com/ArcavenAE/sideshow-packs/\.github/workflows/(build-pack|release-pack|reattest-release)\.yml@refs/heads/main$`
-	// BlobIdentityRegexp pins the signer of the tarball: the build-pack
-	// workflow, from main or from a pack-version tag such as bmad-v6.12.4-r3,
-	// or the release-pack workflow, from main only.
-	BlobIdentityRegexp = `^https://github\.com/ArcavenAE/sideshow-packs/\.github/workflows/(build-pack\.yml@refs/(heads/main|tags/[a-z0-9][a-z0-9-]*-v[0-9][^/]*)|release-pack\.yml@refs/heads/main)$`
-	certOIDCIssuer     = "https://token.actions.githubusercontent.com"
+	// BlobIdentityRegexp pins the signer of the tarball: the build-pack or
+	// release-pack workflow of sideshow-packs, run from main.
+	BlobIdentityRegexp = `^https://github\.com/ArcavenAE/sideshow-packs/\.github/workflows/(build-pack|release-pack)\.yml@refs/heads/main$`
+	// TagBlobIdentityRegexp matches a tarball signed by build-pack from a
+	// pack-version tag such as bmad-v6.12.4-r3. Verify takes it only when the
+	// attestation signer matches ReattestIdentityRegexp.
+	TagBlobIdentityRegexp = `^https://github\.com/ArcavenAE/sideshow-packs/\.github/workflows/build-pack\.yml@refs/tags/[a-z0-9][a-z0-9-]*-v[0-9][^/]*$`
+	// ReattestIdentityRegexp pins the re-attest workflow of sideshow-packs, run
+	// from main. That repository no longer has the workflow, and no workflow
+	// there may take the file name reattest-release.yml again.
+	ReattestIdentityRegexp = `^https://github\.com/ArcavenAE/sideshow-packs/\.github/workflows/reattest-release\.yml@refs/heads/main$`
+	certOIDCIssuer         = "https://token.actions.githubusercontent.com"
 
 	// maxExtractBytes caps the bytes written while extracting one tarball.
 	maxExtractBytes = 1 << 30
@@ -52,6 +59,13 @@ const (
 type Verifier interface {
 	VerifyBlob(bundle, artifact string) error
 	VerifyAttestation(bundle, artifact, predicateType string) error
+}
+
+// tagVerifier is what Verify also needs to take a tarball signed at a tag. A
+// Verifier without it refuses such a tarball.
+type tagVerifier interface {
+	VerifyTagBlob(bundle, artifact string) error
+	VerifyReattestation(bundle, artifact, predicateType string) error
 }
 
 // Options tunes Verify.
@@ -97,6 +111,19 @@ func Locate(from string) (dir, tarball string, ok bool) {
 	return from, matches[0], true
 }
 
+// signatureCheck verifies the tarball signature and returns the attestation
+// check that goes with its signer.
+func signatureCheck(v Verifier, bundle, tarball string) (func(bundle, artifact, predicateType string) error, error) {
+	err := v.VerifyBlob(bundle, tarball)
+	if err == nil {
+		return v.VerifyAttestation, nil
+	}
+	if tv, ok := v.(tagVerifier); ok && tv.VerifyTagBlob(bundle, tarball) == nil {
+		return tv.VerifyReattestation, nil
+	}
+	return nil, err
+}
+
 // Verify checks the release named by from and extracts it to a temp dir.
 // A refused release leaves nothing behind and returns no Result.
 func Verify(from, pack string, v Verifier, opts Options) (*Result, error) {
@@ -117,11 +144,12 @@ func Verify(from, pack string, v Verifier, opts Options) (*Result, error) {
 		}
 	}
 
-	if err := v.VerifyBlob(sigBundle, tarball); err != nil {
+	attest, err := signatureCheck(v, sigBundle, tarball)
+	if err != nil {
 		return nil, fmt.Errorf("signature check for %s: %w", filepath.Base(tarball), err)
 	}
-	if err := v.VerifyAttestation(attBundle, tarball, PredicateType); err != nil {
-		if err2 := v.VerifyAttestation(attBundle, tarball, LegacyPredicateType); err2 != nil {
+	if err := attest(attBundle, tarball, PredicateType); err != nil {
+		if err2 := attest(attBundle, tarball, LegacyPredicateType); err2 != nil {
 			return nil, fmt.Errorf("attestation check for %s: %w", filepath.Base(tarball), err)
 		}
 	}
@@ -429,5 +457,17 @@ func (c *cosign) VerifyBlob(bundle, artifact string) error {
 }
 
 func (c *cosign) VerifyAttestation(bundle, artifact, predicateType string) error {
-	return c.run(AttestIdentityRegexp, "verify-blob-attestation", "--bundle", bundle, "--type", predicateType, artifact)
+	return c.attestation(AttestIdentityRegexp, bundle, artifact, predicateType)
+}
+
+func (c *cosign) VerifyTagBlob(bundle, artifact string) error {
+	return c.run(TagBlobIdentityRegexp, "verify-blob", "--bundle", bundle, artifact)
+}
+
+func (c *cosign) VerifyReattestation(bundle, artifact, predicateType string) error {
+	return c.attestation(ReattestIdentityRegexp, bundle, artifact, predicateType)
+}
+
+func (c *cosign) attestation(identity, bundle, artifact, predicateType string) error {
+	return c.run(identity, "verify-blob-attestation", "--bundle", bundle, "--type", predicateType, artifact)
 }
