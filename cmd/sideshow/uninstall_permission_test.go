@@ -181,6 +181,14 @@ func TestOfferPermissionRemovalCutsOnlyTheRule(t *testing.T) {
 			"{\n    \"permissions\": {\n        \"allow\": [\n            \"Bash(ls)\",\n            " + rule + "\n        ]\n    }\n}\n",
 			"{\n    \"permissions\": {\n        \"allow\": [\n            \"Bash(ls)\"\n        ]\n    }\n}\n",
 		},
+		"the same rule under deny": {
+			`{"permissions":{"deny":[` + rule + `],"allow":[` + rule + `]}}`,
+			`{"permissions":{"deny":[` + rule + `],"allow":[]}}`,
+		},
+		"both forms in one list": {
+			`{"permissions":{"allow":["Read(/store/packs/)", "Bash(ls)", ` + rule + `]}}`,
+			`{"permissions":{"allow":["Bash(ls)"]}}`,
+		},
 		"non-string entries": {
 			`{"permissions":{"allow":[1, ` + rule + `, null]}}`,
 			`{"permissions":{"allow":[1, null]}}`,
