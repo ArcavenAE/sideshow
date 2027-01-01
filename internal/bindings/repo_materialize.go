@@ -432,6 +432,13 @@ func planRepoRemoval(t RepoTarget, artifacts []RepoArtifact) ([]string, error) {
 		if err := preserve.Check(p); err != nil {
 			return nil, err
 		}
+		// And again where the entry really is: a linked parent can lead into
+		// protected state. The entry itself is not followed.
+		if parent, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil {
+			if err := preserve.Check(filepath.Join(parent, filepath.Base(p))); err != nil {
+				return nil, err
+			}
+		}
 		// A compat symlink row whose path is now a real directory is
 		// the vendored engine; removal refuses it, so the plan must
 		// too, or a caller that preflights changes other state first.

@@ -30,6 +30,7 @@ var inPlaceAllowlist = map[string]string{
 	"internal/atomicfile/atomicfile.go:createTempBeside":       "out: the helper itself; creates a fresh temp file with O_EXCL",
 	"internal/pack/library.go:buildLibrary":                    "out: writes into a new .partial folder that readers skip, renamed into place whole",
 	"internal/pack/pack.go:Install":                            "out: install-level staging, its own issue if wanted (#185 ruling)",
+	"internal/lockfile/lockfile.go:readBounded":                "out: opens the lock read-only, non-blocking; writes nothing",
 	"internal/pack/registry_lock.go:UpdateRegistry":            "out: opens the empty .registry.lock file only to hold flock; writes no bytes",
 }
 

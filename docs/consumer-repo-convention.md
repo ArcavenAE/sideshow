@@ -56,13 +56,84 @@ project-repo/                            PROJECT-SCOPE (per-repo)
 | `.claude/commands/<pack>-*.md` | **Gitignore** | sideshow syncs to `~/.claude/commands/` at user-scope. Per-project duplicates conflict. |
 | `.claude/skills/<pack>-*/`     | **Gitignore** | sideshow syncs to `~/.claude/skills/` at user-scope. Per-project duplicates conflict. |
 | `_<pack>-custom/skills/<name>/` | **Check in** | Custom-built skills (bmb-authored agents, project-local skills). Each dir needs a `SKILL.md` entry point. Bound to `~/.claude/skills/` on `commands sync` via the custom-sources registry (repo registered by `sideshow project init <pack>`, or auto-registered when sync runs inside the repo). Pack canonical ids win name collisions. Copied verbatim — no path rewrites, no fallback footer. |
-| `sideshow.lock`       | **Check in**  | Pins the pack version the repo was last known to work against. See aae-orc-333y. |
+| `sideshow.lock`       | **Check in**  | Declares the pack versions a clone needs. `sideshow setup` reads it. See [Second developer](#second-developer). |
 
 **Previous design note:** sideshow's original charter said
 `_<pack>-output/` was *gitignored*. That was wrong — it confused
 scaffolding with deliverables. The dir holds the user's generated
 artifacts, and those belong in version control. Session-029 corrected
 this.
+
+## Second developer
+
+A clone carries `.factory/` state and `_<pack>-custom/`, but not the pack:
+each machine installs and enables it once. The repo says which, in a
+committed `sideshow.lock` at its root:
+
+```toml
+schema_version = "0.1.0"
+
+[packs.vsdd-factory]
+version = "1.0.0-rc.23"       # exact version, no ranges
+activation_required = true    # each developer enables it in this repo
+# sha256 = "<digest>"         # optional: pin the signed release tarball
+```
+
+After cloning:
+
+```sh
+gh release download vsdd-factory-v1.0.0-rc.23 -R ArcavenAE/sideshow-packs -D ~/Downloads/vsdd-factory
+sideshow setup --from vsdd-factory=$HOME/Downloads/vsdd-factory
+sideshow activate vsdd-factory   # optional: make its agent the repo default
+```
+
+What `setup` does, for each declared pack:
+
+- Installs the version if the store lacks it, from the `--from` path. It does
+  not download. A signed release folder is verified as `sideshow install`
+  verifies it (needs `cosign`). A plain directory is accepted unverified,
+  unless the lock pins `sha256`.
+- Leaves the machine's active version as it was, except on a pack's first
+  install.
+- Enables it in this repo at scope `local` when `activation_required` is
+  true, so machine paths stay in `.claude/settings.local.json`, which you
+  keep out of git. The committed `.claude/settings.json` is not written.
+- Never activates a persona and writes no Claude Code permissions.
+
+A lock may declare several packs, but **only one of them may set
+`activation_required = true`**: each enabled pack sets `CLAUDE_PLUGIN_ROOT` in
+the repo, which holds one value. `setup` refuses a lock that asks for two.
+
+`setup` writes links with absolute paths into the repo. Git would commit them,
+and they would dangle on the next machine, so ignore them (no trailing slash:
+git does not match a link against one). The prefix is the pack's binding
+prefix, `vsdd` for vsdd-factory:
+
+```gitignore
+/.claude/settings.local.json
+/.claude/agents/vsdd-*
+/.claude/skills/vsdd-*
+/plugins/vsdd-factory
+```
+
+Before changing anything it checks the lock, the store, the registry, the
+ledger, each source (verifying a signed release unpacks it to temporary
+storage) and, where activation is asked for, everything `enable` checks before it
+writes. What can still fail is the writing itself, which `--dry-run` does not
+try. An install that did not finish, or is still running, is refused with the `sideshow install
+--force` command that writes over it; `setup` never does that by itself. Only
+`setup` reads the unfinished mark: `list`, `use`, `enable` and `doctor` do not
+report it, so run `setup` after an install that failed. A repo
+recorded as enabled is refused when recorded files are missing (a fresh clone
+at a used path) or when it was enabled at scope `project`. Libraries are not
+installed by `setup`.
+It refuses when
+another version is already enabled in the repo (run `sideshow disable <pack>`
+first), when a `--from` path holds another version, and on an unknown key or
+`schema_version` in the lock. Running it again changes nothing. `--dry-run`
+prints what it would do. A `sha256` pin on a version already in the store is
+compared only when the store recorded its digest; otherwise `setup` says it
+did not re-check.
 
 ## Installer flag guidance
 

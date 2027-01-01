@@ -107,6 +107,27 @@ func VerifyEnvShim(path, name, wantValue string) error {
 	return nil
 }
 
+// CheckEnvShim refuses what MergeEnvShim would refuse. It writes nothing.
+func CheckEnvShim(path, name, value string) error {
+	settings, _, err := readSettings(path)
+	if err != nil {
+		return err
+	}
+	if _, err := hooksObject(settings, path); err != nil {
+		return err
+	}
+	env, err := envObject(settings, path)
+	if err != nil {
+		return err
+	}
+	if prev, ok := env[name]; ok {
+		if s, isStr := prev.(string); !isStr || s != value {
+			return fmt.Errorf("%w: %s already sets env.%s=%v", ErrWouldClobber, path, name, prev)
+		}
+	}
+	return nil
+}
+
 // PreflightSettingsShape reads the settings file and reports what
 // RemoveHookChain and RemoveEnvShim would refuse on: unreadable or
 // malformed JSON, and a hooks or env block that is not an object. It

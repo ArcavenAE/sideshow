@@ -138,13 +138,13 @@ func checkVersionSkew(ctx *Context) []Finding {
 	return out
 }
 
-// checkLockPins is the pinned-version comparison. No sideshow.lock
-// exists yet, so the check reports its missing input by name instead
-// of pretending the fleet is pinned.
+// checkLockPins is the pinned-version comparison. Doctor does not read
+// sideshow.lock yet (only setup does), so the check reports that by name
+// instead of pretending the fleet is pinned.
 func checkLockPins(_ *Context) []Finding {
 	return []Finding{{
 		Layer: 4, ID: "lock-pins", Status: Unavailable, Class: Structural,
-		Detail: "sideshow.lock is not implemented; the pinned-version comparison has no input. Version skew against the installed store is reported instead",
+		Detail: "doctor does not read sideshow.lock yet; the pinned-version comparison has no input. Version skew against the installed store is reported instead",
 		Next:   "aae-orc-333y (lockfile spec and feature)",
 	}}
 }

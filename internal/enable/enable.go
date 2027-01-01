@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -40,6 +41,12 @@ type Options struct {
 	// OverrideStaleLock permits proceeding past an EXPIRED factory
 	// lock and the soft in-flight signals. Hard signals never pass.
 	OverrideStaleLock bool
+	// NoOverrideFlag leaves the flag out of a refusal, for a caller that
+	// does not take it.
+	NoOverrideFlag bool
+	// InstalledRoot is where Preflight's pack will be once installed; set, it
+	// also has the settings merge checked against that path.
+	InstalledRoot string
 	// StoreRoot, Prefix, and BoundDir are resolved from the
 	// registry/activation and the sideshow data dir when empty; tests
 	// inject them.
@@ -84,6 +91,98 @@ func settingsFile(repoDir string, scope bindings.RepoScope) string {
 	return filepath.Join(repoDir, ".claude", name)
 }
 
+// checkOwnLocalSettings refuses local settings that lead to the committed
+// settings, which would put this machine's paths in history. A link elsewhere
+// is the destination check's business.
+func checkOwnLocalSettings(repoDir string) error {
+	local := settingsFile(repoDir, bindings.ScopeLocal)
+	committed := settingsFile(repoDir, bindings.ScopeProject)
+	refused := fmt.Errorf("%s must be its own file, not a link or another name for %s", local, committed)
+	if l, err := os.Stat(local); err == nil {
+		if c, err := os.Stat(committed); err == nil && os.SameFile(l, c) {
+			return refused
+		}
+	}
+	// A link whose target does not exist yet would create the committed file.
+	next := local
+	for range 16 {
+		target, err := os.Readlink(next)
+		if err != nil {
+			return nil
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(next), target)
+		}
+		next = filepath.Clean(target)
+		if next == committed {
+			return refused
+		}
+	}
+	return nil
+}
+
+// checkUntrackedLocalSettings refuses local settings that git tracks, and a
+// checkout where git cannot say. With no .git above there is no checkout to
+// commit them to.
+func checkUntrackedLocalSettings(repoDir string) error {
+	local := settingsFile(repoDir, bindings.ScopeLocal)
+	real, err := filepath.EvalSymlinks(local)
+	if err != nil {
+		real = local
+	}
+	// git needs a folder that exists to start from; the file may be tracked
+	// while its folder is not in the working tree.
+	dir := filepath.Dir(real)
+	for dir != filepath.Dir(dir) {
+		if _, err := os.Stat(dir); err == nil {
+			break
+		}
+		dir = filepath.Dir(dir)
+	}
+	rel, err := filepath.Rel(dir, real)
+	if err != nil {
+		return fmt.Errorf("cannot tell whether git tracks %s: %w", local, err)
+	}
+	// Where the folder is on disk decides which checkout it is in.
+	onDisk, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("cannot tell whether git tracks %s: %w", local, err)
+	}
+	if !inCheckout(onDisk) {
+		return nil
+	}
+	cmd := exec.Command("git", "-C", onDisk, "--literal-pathspecs", "ls-files", "--", rel)
+	// An inherited GIT_DIR or index would answer for another repo.
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GIT_") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	// git answers with an exit of 0, and lists the path when it tracks it.
+	listed, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("cannot tell whether git tracks %s (%w); make 'git -C %s ls-files' work, then run this again", local, err, onDisk)
+	}
+	if len(listed) > 0 {
+		return fmt.Errorf("%s is tracked by git, so this machine's paths would be committed; run 'git rm --cached %s', add it to .gitignore, then run this again", local, filepath.Join(onDisk, rel))
+	}
+	return nil
+}
+
+// inCheckout reports whether dir or a folder above it holds a .git entry.
+func inCheckout(dir string) bool {
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
 // Enable activates a pack in one repo. The pipeline: activation gate,
 // coexist-check preflight, bound-variant render, materialization,
 // compat symlink, env shim, hook-chain merge, verification, ledger
@@ -101,76 +200,11 @@ func Enable(opts Options) error {
 		fmt.Printf("note: %s does not declare per_repo_required; per-repo enable proceeds anyway\n", opts.Pack)
 	}
 
-	inv, err := bindings.DiscoverPluginLayout(pack.InstalledPack{Name: opts.Pack, Version: opts.Version, Path: storeRoot})
+	checked, err := preflight(opts, storeRoot, prefix, perRepoRequired)
 	if err != nil {
 		return err
 	}
-
-	// Before anything is written, in the repo or the store.
-	destinations, err := enableDestinations(opts, inv, prefix)
-	if err != nil {
-		return err
-	}
-	if err := checkInside(opts.RepoDir, opts.AllowOutside, destinations...); err != nil {
-		return err
-	}
-
-	// Preflight: refuse on any ERROR; soft factory signals pass only
-	// under the explicit override.
-	report, err := coexistcheck.Run(coexistcheck.Options{
-		RepoDir:         opts.RepoDir,
-		Pack:            opts.Pack,
-		Prefix:          prefix,
-		StoreRoot:       storeRoot,
-		Inventory:       inv,
-		ConfigDir:       opts.ConfigDir,
-		LedgerPath:      opts.LedgerPath,
-		PerRepoRequired: perRepoRequired,
-		Now:             opts.Now,
-	})
-	if err != nil {
-		return err
-	}
-	guard := factoryguard.CheckRepo(opts.RepoDir, opts.Now)
-	if guard.HardRefusal() {
-		return fmt.Errorf("enable refused:\n%s", guard.Refusal())
-	}
-	if guard.InFlight() && !opts.OverrideStaleLock {
-		return fmt.Errorf("enable refused (pass --override-stale-lock to proceed past these):\n%s", guard.Refusal())
-	}
-	if report.Refuse() {
-		var lines []string
-		for _, r := range report.Results {
-			if r.Severity == foreign.Error && r.Check != 2 {
-				lines = append(lines, fmt.Sprintf("[%d %s] %s", r.Check, r.Name, r.Detail))
-			}
-		}
-		if len(lines) > 0 {
-			// An earlier enable of this pack in this repo leaves a ledger
-			// row; when the repo was deleted or reset without disable, the
-			// checks below describe that row, not this repo (aae-orc-v0i1i).
-			if led, ledErr := ledger.Load(opts.LedgerPath); ledErr == nil {
-				if row := led.RepoRow(opts.RepoDir, opts.Pack); row != nil {
-					lines = append([]string{fmt.Sprintf(
-						"the ledger row from an earlier enable of %s %s here (%s) is still present, so the checks below describe that enable, not this repo; run 'sideshow disable %s' in this repo to clear the row, then enable again",
-						opts.Pack, row.Version, row.EnabledAt, opts.Pack)}, lines...)
-				}
-			}
-			return fmt.Errorf("enable refused by coexist-check:\n%s", strings.Join(lines, "\n"))
-		}
-	}
-
-	platform, err := detectPlatform()
-	if err != nil {
-		return err
-	}
-	entries, err := hookEntries(storeRoot, platform)
-	if err != nil {
-		return err
-	}
-	if err := verifyDispatcher(storeRoot, platform); err != nil {
-		return err
-	}
+	inv, platform, entries := checked.inv, checked.platform, checked.entries
 
 	// Render the bound variant (transforms, .51) and materialize from
 	// it (.48), then the compat symlink (.58).
@@ -282,6 +316,118 @@ func Enable(opts Options) error {
 	fmt.Printf("enabled %s %s in %s (scope %s, platform %s): %d artifacts, %d hook events\n",
 		opts.Pack, row.Version, opts.RepoDir, opts.Scope, platform, len(artifacts), len(entries))
 	return nil
+}
+
+type preflightResult struct {
+	inv      *bindings.PluginInventory
+	platform string
+	entries  []bindings.HookEntry
+}
+
+// Preflight runs every check Enable makes before it writes, against a pack root
+// that need not be installed yet. It writes nothing.
+func Preflight(opts Options, root string) error {
+	if err := opts.normalize(); err != nil {
+		return err
+	}
+	act, err := pack.LoadActivation(root)
+	if err != nil {
+		return fmt.Errorf("activation unreadable for %s: %w", opts.Pack, err)
+	}
+	if _, err := preflight(opts, root, act.Prefix(opts.Pack), act != nil && act.PerRepoRequired); err != nil {
+		return err
+	}
+	if opts.InstalledRoot == "" {
+		return nil
+	}
+	return bindings.CheckEnvShim(settingsFile(opts.RepoDir, opts.Scope), "CLAUDE_PLUGIN_ROOT", opts.InstalledRoot)
+}
+
+func preflight(opts Options, storeRoot, prefix string, perRepoRequired bool) (preflightResult, error) {
+	var none preflightResult
+	inv, err := bindings.DiscoverPluginLayout(pack.InstalledPack{Name: opts.Pack, Version: opts.Version, Path: storeRoot})
+	if err != nil {
+		return none, err
+	}
+
+	// Before anything is written, in the repo or the store.
+	destinations, err := enableDestinations(opts, inv, prefix)
+	if err != nil {
+		return none, err
+	}
+	if err := checkInside(opts.RepoDir, opts.AllowOutside, destinations...); err != nil {
+		return none, err
+	}
+	if opts.Scope == bindings.ScopeLocal {
+		if err := checkOwnLocalSettings(opts.RepoDir); err != nil {
+			return none, err
+		}
+		if err := checkUntrackedLocalSettings(opts.RepoDir); err != nil {
+			return none, err
+		}
+	}
+
+	// Preflight: refuse on any ERROR; soft factory signals pass only
+	// under the explicit override.
+	report, err := coexistcheck.Run(coexistcheck.Options{
+		RepoDir:         opts.RepoDir,
+		Pack:            opts.Pack,
+		Prefix:          prefix,
+		StoreRoot:       storeRoot,
+		Inventory:       inv,
+		ConfigDir:       opts.ConfigDir,
+		LedgerPath:      opts.LedgerPath,
+		PerRepoRequired: perRepoRequired,
+		Now:             opts.Now,
+	})
+	if err != nil {
+		return none, err
+	}
+	guard := factoryguard.CheckRepo(opts.RepoDir, opts.Now)
+	if guard.HardRefusal() {
+		return none, fmt.Errorf("enable refused:\n%s", guard.Refusal())
+	}
+	if guard.InFlight() && !opts.OverrideStaleLock {
+		if opts.NoOverrideFlag {
+			return none, fmt.Errorf("enable refused:\n%s", guard.Refusal())
+		}
+		return none, fmt.Errorf("enable refused (pass --override-stale-lock to proceed past these):\n%s", guard.Refusal())
+	}
+	if report.Refuse() {
+		var lines []string
+		for _, r := range report.Results {
+			if r.Severity == foreign.Error && r.Check != 2 {
+				lines = append(lines, fmt.Sprintf("[%d %s] %s", r.Check, r.Name, r.Detail))
+			}
+		}
+		if len(lines) > 0 {
+			// An earlier enable of this pack in this repo leaves a ledger
+			// row; when the repo was deleted or reset without disable, the
+			// checks below describe that row, not this repo (aae-orc-v0i1i).
+			if led, ledErr := ledger.Load(opts.LedgerPath); ledErr == nil {
+				if row := led.RepoRow(opts.RepoDir, opts.Pack); row != nil {
+					lines = append([]string{fmt.Sprintf(
+						"the ledger row from an earlier enable of %s %s here (%s) is still present, so the checks below describe that enable, not this repo; run 'sideshow disable %s' in this repo to clear the row, then enable again",
+						opts.Pack, row.Version, row.EnabledAt, opts.Pack)}, lines...)
+				}
+			}
+			return none, fmt.Errorf("enable refused by coexist-check:\n%s", strings.Join(lines, "\n"))
+		}
+	}
+
+	platform, err := detectPlatform()
+	if err != nil {
+		return none, err
+	}
+	entries, err := hookEntries(storeRoot, platform)
+	if err != nil {
+		return none, err
+	}
+	if err := verifyDispatcher(storeRoot, platform); err != nil {
+		return none, err
+	}
+
+	return preflightResult{inv: inv, platform: platform, entries: entries}, nil
 }
 
 // Disable reverses an enable exactly: hook chain unmerge, env shim

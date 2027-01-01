@@ -58,6 +58,13 @@ func RenderBoundVariant(storeRoot string, inv *PluginInventory, packName, prefix
 	if err := preserve.Check(destDir); err != nil {
 		return nil, err
 	}
+	// A destination named inside the store must also be there on disk. One
+	// named elsewhere is a caller's injected BoundDir; enable's own is inside.
+	if rel, err := filepath.Rel(pack.SideshowDir(), destDir); err == nil && filepath.IsLocal(rel) {
+		if err := pack.CheckInStore(destDir); err != nil {
+			return nil, err
+		}
+	}
 	if err := os.RemoveAll(destDir); err != nil {
 		return nil, fmt.Errorf("clear bound variant dir: %w", err)
 	}
