@@ -26,9 +26,12 @@ install produces, with no customization applied.
 byte-identical copy of `before/`. It was captured by running it, not written by
 hand.
 
-`weave.yaml` is a copy of `examples/midway/weave.yaml`, whose CSV rows,
-memories, and command body were extracted programmatically from the same
-script rather than retyped.
+`weave.yaml` holds CSV rows, memories, and a command body that were extracted
+programmatically from the same script rather than retyped. It began as a copy
+of `examples/midway/weave.yaml`, and the two have since diverged: the example
+keeps only what applies to a BMAD 6.10 tree (no `agent-manifest` or
+`default-party` injection, no `memory_injections`, `bmad-help` rows in the 6.10
+columns). This directory stays as captured, for parity with the script.
 
 The parity test applies the declaration to `before/` and asserts the result is
 byte-identical to `after/`.
