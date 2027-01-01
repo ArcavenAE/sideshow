@@ -41,13 +41,18 @@ func mustLink(t *testing.T, target, path string) {
 
 // reconcileStale records path as synced before, then reconciles a sync that
 // no longer writes it.
-func reconcileStale(t *testing.T, path string) {
+func reconcileStale(t *testing.T, path string, removals int) {
 	t.Helper()
 	if err := saveManifest([]ManifestEntry{{Pack: "demo", Version: "1.0.0", Kind: "skill-dir", Path: path}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reconcile(nil); err != nil {
+	removed, err := reconcile(nil)
+	if err != nil {
 		t.Fatal(err)
+	}
+	// This is the list sync prints as removed.
+	if len(removed) != removals {
+		t.Errorf("reported %d removal(s), want %d: %v", len(removed), removals, removed)
 	}
 }
 
@@ -80,6 +85,11 @@ func TestReconcileRemovesOnlyAnEntryDirectlyInATargetFolder(t *testing.T) {
 			mustWrite(t, filepath.Join(inner, "SKILL.md"))
 			return inner, filepath.Join(inner, "SKILL.md")
 		},
+		"through a link in commands": func(t *testing.T, e staleEnv) (string, string) {
+			mustWrite(t, filepath.Join(e.outside, "victim.md"))
+			mustLink(t, e.outside, filepath.Join(e.config, "commands", "link"))
+			return filepath.Join(e.config, "commands", "link", "victim.md"), filepath.Join(e.outside, "victim.md")
+		},
 		"skills folder linked into protected state": func(t *testing.T, e staleEnv) (string, string) {
 			protected := filepath.Join(e.outside, ".factory", "skills")
 			mustWrite(t, filepath.Join(protected, "old", "SKILL.md"))
@@ -90,7 +100,7 @@ func TestReconcileRemovesOnlyAnEntryDirectlyInATargetFolder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newStaleEnv(t)
 			recorded, survivor := build(t, e)
-			reconcileStale(t, recorded)
+			reconcileStale(t, recorded, 0)
 			wantKept(t, survivor)
 		})
 	}
@@ -106,10 +116,20 @@ func TestReconcileStillRemovesAStaleEntry(t *testing.T) {
 			}
 			old := filepath.Join(e.config, "skills", "old")
 			mustWrite(t, filepath.Join(old, "SKILL.md"))
-			reconcileStale(t, old)
+			reconcileStale(t, old, 1)
 			if _, err := os.Lstat(old); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("stale entry still there: %s (%v)", old, err)
 			}
 		})
+	}
+}
+
+func TestReconcileStillRemovesAStaleCommand(t *testing.T) {
+	e := newStaleEnv(t)
+	old := filepath.Join(e.config, "commands", "old.md")
+	mustWrite(t, old)
+	reconcileStale(t, old, 1)
+	if _, err := os.Lstat(old); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("stale command still there: %s (%v)", old, err)
 	}
 }
