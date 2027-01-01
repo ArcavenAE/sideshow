@@ -41,6 +41,34 @@ func CheckInStore(path string) error {
 	return preserve.Check(onDisk)
 }
 
+// CheckRegistry refuses a registry file that is a link leading out of the
+// store, since a write follows the link.
+func CheckRegistry() error {
+	path := RegistryPath()
+	target, err := os.Readlink(path)
+	if err != nil {
+		return nil // absent, or a plain file
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(path), target)
+	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		target = real
+	}
+	realRoot, err := OnDisk(SideshowDir())
+	if err != nil {
+		return fmt.Errorf("resolve store root: %w", err)
+	}
+	onDisk, err := OnDisk(target)
+	if err != nil {
+		return fmt.Errorf("check %s: %w", path, err)
+	}
+	if rel, err := filepath.Rel(realRoot, onDisk); err != nil || !filepath.IsLocal(rel) {
+		return fmt.Errorf("%s is a link to %s, outside the store; replace the link with a copy of that file, then run this again", path, onDisk)
+	}
+	return nil
+}
+
 // OnDisk follows the links in the part of path that exists and
 // appends the rest. A link with no target is an error.
 func OnDisk(path string) (string, error) {

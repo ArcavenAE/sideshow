@@ -66,6 +66,11 @@ func Activate(opts Options, agentOverride string) error {
 			row.Platform, detected)
 	}
 
+	if bindings.RepoScope(row.SettingsScope) == bindings.ScopeLocal {
+		if err := checkOwnLocalSettings(opts.RepoDir); err != nil {
+			return err
+		}
+	}
 	settings := settingsFile(opts.RepoDir, bindings.RepoScope(row.SettingsScope))
 	current, set, err := agentKey(settings)
 	if err != nil {
