@@ -28,7 +28,11 @@ entries:
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range findBy(report.Findings, "sync-manifest") {
+	found := findBy(report.Findings, "sync-manifest")
+	if len(found) != 1 {
+		t.Fatalf("sync-manifest findings = %+v, want one", found)
+	}
+	for _, f := range found {
 		if strings.Contains(f.Detail, "no content hashes") {
 			t.Errorf("detail = %q", f.Detail)
 		}

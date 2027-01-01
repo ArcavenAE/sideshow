@@ -91,6 +91,7 @@ func PlanPackRemoval(name string, versions []string, all bool) (_ *PackRemoval, 
 	}
 	seen := map[string]bool{}
 	for _, e := range taken {
+		e = e.settle()
 		if seen[e.Path] {
 			continue
 		}
@@ -211,7 +212,7 @@ func (r *PackRemoval) cannotShow(e ManifestEntry, at string) string {
 	if r.others[e.Path] {
 		return "another pack also records it"
 	}
-	base := filepath.Base(e.Path)
+	base := e.ownName()
 	parent, folder := filepath.Clean(claudeSkillsDir()), "skills"
 	var want []string
 	switch e.Kind {
@@ -275,6 +276,7 @@ func sameAsWritten(want, got string) bool {
 func (r *PackRemoval) Apply() ([]KeptEntry, error) {
 	var changed []KeptEntry
 	for _, e := range r.Remove {
+		e = e.settle()
 		if err := checkRecordedPath(e.Path); err != nil {
 			return changed, err
 		}
@@ -282,10 +284,19 @@ func (r *PackRemoval) Apply() ([]KeptEntry, error) {
 			continue
 		}
 		var why string
+		noted := false
 		gone, err := removeEntry(e.Path, func(at string) bool {
 			why = r.cannotShow(e, at)
 			return why == ""
+		}, func(aside string) error {
+			noted = true
+			return rerecord(e.Path, e.movedTo(aside))
 		})
+		var unreturned *unreturnedError
+		if noted && !gone && !errors.As(err, &unreturned) {
+			// It is under its own name, so the record goes back to that.
+			err = errors.Join(err, rerecord(e.Path, e))
+		}
 		if err != nil {
 			return changed, err
 		}
@@ -294,6 +305,28 @@ func (r *PackRemoval) Apply() ([]KeptEntry, error) {
 		}
 	}
 	return changed, r.dropRecords()
+}
+
+// rerecord replaces the manifest's record of path with to. The time of the
+// last sync stays, since no sync ran.
+func rerecord(path string, to ManifestEntry) error {
+	if err := pack.CheckInStore(manifestPath()); err != nil {
+		return err
+	}
+	m, err := loadManifest()
+	if err != nil {
+		return err
+	}
+	for i := range m.Entries {
+		if m.Entries[i].Pack == to.Pack && m.Entries[i].settle().Path == path {
+			m.Entries[i] = to
+		}
+	}
+	data, err := yaml.Marshal(m)
+	if err != nil {
+		return fmt.Errorf("marshal sync manifest: %w", err)
+	}
+	return atomicfile.WriteFile(manifestPath(), data, 0o644)
 }
 
 // dropRecords rewrites the manifest without the taken records. The time of

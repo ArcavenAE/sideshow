@@ -94,7 +94,8 @@ func ownDigest(path string, clean bool) string {
 }
 
 // stoppedError is a removal that began and did not finish. digest describes
-// what is left, and is "" unless all of it is part of what was accepted.
+// what is left, and is "" unless each item left is as it was listed just before
+// the removal began.
 type stoppedError struct {
 	digest string
 	err    error
@@ -102,6 +103,12 @@ type stoppedError struct {
 
 func (e *stoppedError) Error() string { return e.err.Error() }
 func (e *stoppedError) Unwrap() error { return e.err }
+
+// unreturnedError is a removal that left the entry at its temporary name. It
+// does not unwrap to the reason the entry was not removed.
+type unreturnedError struct{ err error }
+
+func (e *unreturnedError) Error() string { return e.err.Error() }
 
 // items lists what is at path: each folder, and each file with the hash of its
 // bytes, by its place under path.
@@ -142,12 +149,17 @@ func partOf(left, whole map[string]string) bool {
 	return true
 }
 
+// afterMove runs once an entry is at its temporary name. Tests set it.
+var afterMove = func(aside string) {}
+
 // removeEntry removes the skill or command at path when unchanged accepts it
 // and nothing in it is protected state. The folder that holds it is resolved
-// once and held open. The entry is moved to a new name in that folder, checked
-// again there, and removed from there; one that is not removed goes back.
-// unchanged is given the resolved path the entry is at.
-func removeEntry(path string, unchanged func(at string) bool) (bool, error) {
+// once and held open. The entry is moved to a temporary name in that folder,
+// checked again there, and removed from there. One that is not removed is
+// renamed back; where that fails the error is an unreturnedError. unchanged is
+// given the resolved path the entry is at. Each of noted is told the temporary
+// path before the move, and an error from one stops the removal.
+func removeEntry(path string, unchanged func(at string) bool, noted ...func(aside string) error) (bool, error) {
 	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
 		return false, err
@@ -187,26 +199,45 @@ func removeEntry(path string, unchanged func(at string) bool) (bool, error) {
 		return false, err
 	}
 	aside := ".sideshow-removing-" + hex.EncodeToString(suffix[:])
+	for _, note := range noted {
+		if err := note(filepath.Join(filepath.Dir(path), aside)); err != nil {
+			return false, fmt.Errorf("record the removal of %s: %w", path, err)
+		}
+	}
 	if err := root.Rename(base, aside); err != nil {
 		return false, fmt.Errorf("remove %s: %w", path, err)
 	}
 	// back returns the entry to its name, unless something is there by now.
 	back := func() error {
 		if _, err := root.Lstat(base); !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%s is in use again; the earlier entry is at %s", path, filepath.Join(parent, aside))
+			return &unreturnedError{fmt.Errorf("%s is in use again; the earlier entry is at %s", path, filepath.Join(parent, aside))}
 		}
 		if err := root.Rename(aside, base); err != nil {
-			return fmt.Errorf("the entry is at %s: %w", filepath.Join(parent, aside), err)
+			return &unreturnedError{fmt.Errorf("the entry is at %s: %w", filepath.Join(parent, aside), err)}
 		}
 		return nil
 	}
+	// undo returns the entry after err kept it from being removed. A failed
+	// return takes the place of err.
+	undo := func(err error) error {
+		berr := back()
+		switch {
+		case berr == nil:
+			return err
+		case err == nil:
+			return berr
+		default:
+			return &unreturnedError{fmt.Errorf("%v; %w", err, berr)}
+		}
+	}
+	afterMove(filepath.Join(parent, aside))
 	ok, err := accepted(filepath.Join(parent, aside))
 	if !ok || err != nil {
-		return false, errors.Join(err, back())
+		return false, undo(err)
 	}
 	before, err := items(filepath.Join(parent, aside))
 	if err != nil {
-		return false, errors.Join(err, back())
+		return false, undo(err)
 	}
 	if err := root.RemoveAll(aside); err != nil {
 		stopped := &stoppedError{err: fmt.Errorf("remove %s: %w", path, err)}
@@ -214,7 +245,7 @@ func removeEntry(path string, unchanged func(at string) bool) (bool, error) {
 			stopped.digest, _ = entryDigest(filepath.Join(parent, aside))
 		}
 		if berr := back(); berr != nil {
-			stopped.digest, stopped.err = "", errors.Join(stopped.err, berr)
+			stopped.digest, stopped.err = "", &unreturnedError{fmt.Errorf("%v; %v", stopped.err, berr)}
 		}
 		return false, stopped
 	}

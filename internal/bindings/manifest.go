@@ -72,6 +72,9 @@ type ManifestEntry struct {
 	// Digest is what sync left at Path, when all of it was sync's own.
 	// Without one a stale entry is kept.
 	Digest string `yaml:"digest,omitempty"`
+	// Was is the entry's own name while Path names the temporary one it is
+	// at during a removal.
+	Was string `yaml:"was,omitempty"`
 }
 
 // manifestPath returns the sync-manifest location inside the sideshow
@@ -142,6 +145,32 @@ func (e *staleError) Error() string {
 	return fmt.Sprintf("%d stale entries could not be removed; they stay recorded and the next sync tries again", e.n)
 }
 
+// ownName is the name an entry was synced under.
+func (e ManifestEntry) ownName() string {
+	if e.Was != "" {
+		return e.Was
+	}
+	return filepath.Base(e.Path)
+}
+
+// settle returns an entry recorded at a temporary name that nothing is at to
+// its own name: the run that recorded it stopped before the move.
+func (e ManifestEntry) settle() ManifestEntry {
+	if e.Was == "" {
+		return e
+	}
+	if _, err := os.Lstat(e.Path); errors.Is(err, fs.ErrNotExist) {
+		e.Path, e.Was = filepath.Join(filepath.Dir(e.Path), e.Was), ""
+	}
+	return e
+}
+
+// movedTo is the entry recorded at the temporary path it is being removed from.
+func (e ManifestEntry) movedTo(aside string) ManifestEntry {
+	e.Was, e.Path = e.ownName(), aside
+	return e
+}
+
 // reconcile removes artifacts recorded in the previous manifest that are
 // absent from the current sync set, then persists the current set. The
 // manifest is a plain file that can be edited by hand, so a recorded path is
@@ -172,7 +201,8 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 
 	var removed, failed []ManifestEntry
 	var failures []FailedBinding
-	for _, e := range prev.Entries {
+	for i, e := range prev.Entries {
+		e = e.settle()
 		if _, ok := currentPaths[e.Path]; ok {
 			continue
 		}
@@ -196,19 +226,33 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 			continue
 		}
 		var readErr error
+		var moved ManifestEntry
 		gone, err := removeEntry(e.Path, func(at string) bool {
 			digest, err := entryDigest(at)
 			readErr = err
 			return err == nil && digest == e.Digest
+		}, func(aside string) error {
+			// Written before the move, so that a run that stops here
+			// leaves a record of where the entry is.
+			moved = e.movedTo(aside)
+			unfinished := FailedBinding{Pack: e.Pack, Version: e.Version, Kind: e.Kind, Error: "removal did not finish"}
+			partial := false
+			return saveManifestWith(
+				slices.Concat(failed, []ManifestEntry{moved}, prev.Entries[i+1:], current),
+				&partial, append(slices.Clone(failures), unfinished))
 		})
+		var unreturned *unreturnedError
+		if errors.As(err, &unreturned) {
+			e = moved
+		}
 		var protected *preserve.ErrProtected
 		switch {
 		case errors.As(err, &protected):
 			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: %v\n", e.Path, err)
 		case err != nil:
 			fmt.Fprintf(os.Stderr, "warning: remove stale %s: %v\n", e.Path, err)
-			// A removal can stop part-way; what is left of what was
-			// accepted is recorded as it is now.
+			// A removal can stop part-way. What is left is recorded as it
+			// is now when each item of it was listed so before the removal.
 			var stopped *stoppedError
 			if errors.As(err, &stopped) && stopped.digest != "" {
 				e.Digest = stopped.digest
@@ -255,7 +299,7 @@ func checkStalePath(path string) error {
 func FormatRemoved(entries []ManifestEntry) []string {
 	lines := make([]string, 0, len(entries))
 	for _, e := range entries {
-		name := strings.TrimSuffix(filepath.Base(e.Path), ".md")
+		name := strings.TrimSuffix(e.ownName(), ".md")
 		lines = append(lines, fmt.Sprintf("  %s (%s, from %s %s)", name, e.Kind, e.Pack, e.Version))
 	}
 	sort.Strings(lines)
@@ -275,7 +319,7 @@ func BoundSkillPaths(packName string) (map[string]string, error) {
 	out := map[string]string{}
 	for _, e := range m.Entries {
 		if e.Pack == packName && e.Kind == "skill-dir" {
-			out[filepath.Base(e.Path)] = e.Path
+			out[e.ownName()] = e.Path
 		}
 	}
 	return out, nil

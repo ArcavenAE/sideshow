@@ -21,6 +21,9 @@ sideshow disable <pack>      # removes what enable wrote
 enabled, and names the repos. For a repo that no longer exists, run
 `sideshow disable <pack> --repo <its old path>` to clear the row.
 
+Nothing else may change the skills and commands folders while `uninstall` or
+`commands sync` runs.
+
 ## What it removes
 
 - A skill or command recorded in the `commands sync` manifest, while it holds
