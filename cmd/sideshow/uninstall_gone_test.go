@@ -37,7 +37,19 @@ func TestUninstallGoesOnWhenAVersionFolderIsGone(t *testing.T) {
 				e.mustRun(t, "use", name, "1.0.0")
 			}
 			writable(t, dir)
-			moveAway(t, dir)
+			moved := filepath.Join(t.TempDir(), "gone")
+			if err := os.Rename(dir, moved); err != nil {
+				t.Fatal(err)
+			}
+			// A store folder is read-only; unlock it so cleanup works.
+			t.Cleanup(func() {
+				_ = filepath.WalkDir(moved, func(p string, d os.DirEntry, err error) error {
+					if err == nil && d.IsDir() {
+						_ = os.Chmod(p, 0o755)
+					}
+					return nil
+				})
+			})
 			writeSetupFile(t, filepath.Join(e.data, "packs", name, ".installing-"+filepath.Base(dir)), "", 0o644)
 			out, code := e.run(t, "uninstall", name, "--yes")
 			wantExit(t, code, out, true)
