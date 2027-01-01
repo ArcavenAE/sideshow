@@ -220,3 +220,14 @@ func TestUninstallRemovesTheActiveVersionWhenItIsTheLast(t *testing.T) {
 	e.mustRun(t, "uninstall", "demo@1.0.0", "--yes")
 	wantGone(t, filepath.Join(e.data, "packs", "demo"))
 }
+
+func TestUninstallRemovesTheMarkOfAnUnfinishedInstall(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	mark := filepath.Join(e.data, "packs", "demo", ".installing-1.0.0")
+	writeSetupFile(t, mark, "", 0o644)
+	out := e.mustRun(t, "uninstall", "demo", "--yes")
+	wantText(t, out, mark)
+	wantGone(t, mark, filepath.Join(e.data, "packs", "demo"))
+}
