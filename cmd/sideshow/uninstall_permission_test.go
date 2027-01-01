@@ -163,3 +163,58 @@ func TestUninstallKeepsASyncedSkillWhenItsVersionFolderIsGone(t *testing.T) {
 	wantPresent(t, e.skill("demo-hello"))
 	wantText(t, out, "kept "+e.skill("demo-hello"))
 }
+
+// A yes takes the rule's own text out of the file and no other byte.
+func TestOfferPermissionRemovalCutsOnlyTheRule(t *testing.T) {
+	t.Parallel()
+	const rule = `"Read(//store/packs/)"`
+	for name, c := range map[string]struct{ before, after string }{
+		"duplicate keys": {
+			`{"model":"a","model":"b","permissions":{"allow":[` + rule + `]}}`,
+			`{"model":"a","model":"b","permissions":{"allow":[]}}`,
+		},
+		"large numbers": {
+			`{"n":12345678901234567890,"f":1.00,"permissions":{"allow":[` + rule + `,"Bash(<a>)"]}}`,
+			`{"n":12345678901234567890,"f":1.00,"permissions":{"allow":["Bash(<a>)"]}}`,
+		},
+		"own spacing": {
+			"{\n    \"permissions\": {\n        \"allow\": [\n            \"Bash(ls)\",\n            " + rule + "\n        ]\n    }\n}\n",
+			"{\n    \"permissions\": {\n        \"allow\": [\n            \"Bash(ls)\"\n        ]\n    }\n}\n",
+		},
+		"non-string entries": {
+			`{"permissions":{"allow":[1, ` + rule + `, null]}}`,
+			`{"permissions":{"allow":[1, null]}}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			file := filepath.Join(t.TempDir(), "settings.json")
+			writeSetupFile(t, file, c.before, 0o644)
+			var out strings.Builder
+			if err := offerPermissionRemoval(strings.NewReader("y\n"), &out, true, "/store/packs", []string{file}); err != nil {
+				t.Fatal(err)
+			}
+			if data, err := os.ReadFile(file); err != nil || string(data) != c.after {
+				t.Errorf("file = %q %v, want %q", data, err, c.after)
+			}
+		})
+	}
+}
+
+// A file with no write permission is the user's word that it stays.
+func TestOfferPermissionRemovalLeavesAReadOnlyFile(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	const own = `{"permissions":{"allow":["Read(//store/packs/)"]}}`
+	writeSetupFile(t, file, own, 0o444)
+	var out strings.Builder
+	if err := offerPermissionRemoval(strings.NewReader("y\n"), &out, true, "/store/packs", []string{file}); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != own {
+		t.Errorf("a read-only file was rewritten: %s %v", data, err)
+	}
+	if !strings.Contains(out.String(), "read-only") {
+		t.Errorf("nothing says why it stays: %q", out.String())
+	}
+}
