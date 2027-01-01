@@ -54,6 +54,8 @@ func TestUninstallGoesOnWhenAVersionFolderIsGone(t *testing.T) {
 			out, code := e.run(t, "uninstall", name, "--yes")
 			wantExit(t, code, out, true)
 			wantGone(t, e.versionDir(name, "1.0.0"), e.versionDir(name, "1.1.0"))
+			// The skill was synced from the version that still has its folder.
+			wantGone(t, e.skill(name+"-hello"))
 		})
 	}
 }

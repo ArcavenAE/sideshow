@@ -82,6 +82,8 @@ func TestInstallWritesNoFileListThroughALink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A new source file, so that a write through the link would change the list.
+	writeSetupFile(t, filepath.Join(src, "extra.md"), "new\n", 0o644)
 	out, code := e.run(t, "install", "demo", "--from", src, "--no-permissions", "--force")
 	wantExit(t, code, out, false)
 	if data, err := os.ReadFile(moved); err != nil || string(data) != string(sound) {
@@ -118,7 +120,7 @@ func TestUninstallRefusesAFileListOfAnotherVersion(t *testing.T) {
 	writeSetupFile(t, e.fileList("1.0.0"), string(other), 0o644)
 	out, code := e.run(t, "uninstall", "demo@1.0.0", "--yes")
 	wantExit(t, code, out, false)
-	wantText(t, out, "does not belong", "--force")
+	wantText(t, out, "does not belong", "run the same command again")
 	// A file the two versions share: the folder alone would stay either way.
 	wantPresent(t, filepath.Join(e.versionDir("demo", "1.0.0"), ".claude", "skills", "demo-hello", "SKILL.md"))
 }
