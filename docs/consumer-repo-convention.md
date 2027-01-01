@@ -56,13 +56,57 @@ project-repo/                            PROJECT-SCOPE (per-repo)
 | `.claude/commands/<pack>-*.md` | **Gitignore** | sideshow syncs to `~/.claude/commands/` at user-scope. Per-project duplicates conflict. |
 | `.claude/skills/<pack>-*/`     | **Gitignore** | sideshow syncs to `~/.claude/skills/` at user-scope. Per-project duplicates conflict. |
 | `_<pack>-custom/skills/<name>/` | **Check in** | Custom-built skills (bmb-authored agents, project-local skills). Each dir needs a `SKILL.md` entry point. Bound to `~/.claude/skills/` on `commands sync` via the custom-sources registry (repo registered by `sideshow project init <pack>`, or auto-registered when sync runs inside the repo). Pack canonical ids win name collisions. Copied verbatim — no path rewrites, no fallback footer. |
-| `sideshow.lock`       | **Check in**  | Pins the pack version the repo was last known to work against. See aae-orc-333y. |
+| `sideshow.lock`       | **Check in**  | Declares the pack versions a clone needs. `sideshow setup` reads it. See [Second developer](#second-developer). |
 
 **Previous design note:** sideshow's original charter said
 `_<pack>-output/` was *gitignored*. That was wrong — it confused
 scaffolding with deliverables. The dir holds the user's generated
 artifacts, and those belong in version control. Session-029 corrected
 this.
+
+## Second developer
+
+A clone carries `.factory/` state and `_<pack>-custom/`, but not the pack:
+each machine installs and enables it once. The repo says which, in a
+committed `sideshow.lock` at its root:
+
+```toml
+schema_version = "0.1.0"
+
+[packs.vsdd-factory]
+version = "1.0.0-rc.23"       # exact version, no ranges
+activation_required = true    # each developer enables it in this repo
+# sha256 = "<digest>"         # optional: pin the signed release tarball
+```
+
+After cloning:
+
+```sh
+gh release download vsdd-factory-v1.0.0-rc.23 -R ArcavenAE/sideshow-packs -D ~/Downloads/vsdd-factory
+sideshow setup --from vsdd-factory=$HOME/Downloads/vsdd-factory
+sideshow activate vsdd-factory   # optional: make its agent the repo default
+```
+
+What `setup` does, for each declared pack:
+
+- Installs the version if the store lacks it, from the `--from` path. It does
+  not download. A signed release folder is verified as `sideshow install`
+  verifies it (needs `cosign`). A plain directory is accepted unverified,
+  unless the lock pins `sha256`.
+- Leaves the machine's active version as it was, except on a pack's first
+  install.
+- Enables it in this repo at scope `local` when `activation_required` is
+  true, so machine paths stay in `.claude/settings.local.json`, which you
+  keep out of git. The committed `.claude/settings.json` is not written.
+- Never activates a persona and writes no Claude Code permissions.
+
+It checks every declared pack before changing anything. It refuses when
+another version is already enabled in the repo (run `sideshow disable <pack>`
+first), when a `--from` path holds another version, and on an unknown key or
+`schema_version` in the lock. Running it again changes nothing. `--dry-run`
+prints what it would do. A `sha256` pin on a version already in the store is
+compared only when the store recorded its digest; otherwise `setup` says it
+did not re-check.
 
 ## Installer flag guidance
 

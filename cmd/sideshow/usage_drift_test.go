@@ -124,6 +124,7 @@ func TestUsageDrift_TopLevelHelpNamesEveryFlagOfEachUsageString(t *testing.T) {
 		line  string
 		flags []usageFlag
 	}{
+		{"setup", lineFor(t, lines, "  sideshow setup ", anyLine), usageFlags(setupUsage)},
 		{"enable", lineFor(t, lines, "  sideshow enable ", anyLine), usageFlags(enableUsage)},
 		{"disable", lineFor(t, lines, "  sideshow disable ", anyLine), usageFlags(disableUsage)},
 		{"activate", lineFor(t, lines, "  sideshow activate ", anyLine), usageFlags(activateUsage)},

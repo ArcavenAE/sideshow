@@ -198,6 +198,9 @@ func TestSetupInstallsAndEnablesFromASource(t *testing.T) {
 	if strings.Contains(string(settings), `"agent"`) {
 		t.Errorf("setup flipped the repo default agent; activation is the developer's choice")
 	}
+	if _, err := os.Stat(filepath.Join(e.repo, ".claude", "settings.json")); err == nil {
+		t.Errorf("setup wrote the repo's committed settings.json; machine paths belong in settings.local.json")
+	}
 	if _, err := os.Stat(filepath.Join(e.home, ".claude", "settings.json")); err == nil {
 		t.Errorf("setup wrote user-scope Claude settings")
 	}

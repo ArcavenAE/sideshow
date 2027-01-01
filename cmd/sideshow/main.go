@@ -40,6 +40,8 @@ Usage:
                 [--allow-outside <path>]...
                                           Distribute pack artifacts to subrepos
   sideshow use <pack> <version>           Activate an installed version + sync bindings
+  sideshow setup [--repo <path>] [--from <pack>=<path>]... [--dry-run] [--allow-outside <path>]...
+                                          Install and enable what the repo's sideshow.lock declares
   sideshow list                           List installed packs (all versions, active marked)
   sideshow commands sync                  Sync commands + skills bindings (pack content
                                           and registered _<pack>-custom/skills/ sources)
@@ -114,6 +116,16 @@ Flags:
   --scope local|project  local (default) keeps registration in settings.local.json;
                          project copies the pack in and commits registration to settings.json
   --override-stale-lock  Proceed past a stale running-factory lock
+  --allow-outside <path> Allow a write outside the repo at this path (repeatable)
+`,
+	"setup": `Usage: sideshow setup [--repo <path>] [--from <pack>=<path>]... [--dry-run] [--allow-outside <path>]...
+
+Install and enable what the repo's sideshow.lock declares.
+
+Flags:
+  --repo <path>          Repo to set up (default: current directory)
+  --from <pack>=<path>   Release folder for a pack that is not installed (repeatable)
+  --dry-run              Check everything and say what would change
   --allow-outside <path> Allow a write outside the repo at this path (repeatable)
 `,
 	"disable": `Usage: sideshow disable <pack> [--repo <path>] [--override-stale-lock] [--allow-outside <path>]...
@@ -213,6 +225,8 @@ func main() {
 		err = runActivate(os.Args[2:])
 	case "deactivate":
 		err = runDeactivate(os.Args[2:])
+	case "setup":
+		err = runSetup(os.Args[2:])
 	case "enable":
 		err = runEnable(os.Args[2:])
 	case "disable":

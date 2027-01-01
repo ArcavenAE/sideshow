@@ -1,0 +1,262 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/ArcavenAE/sideshow/internal/enable"
+	"github.com/ArcavenAE/sideshow/internal/ledger"
+	"github.com/ArcavenAE/sideshow/internal/lockfile"
+	"github.com/ArcavenAE/sideshow/internal/pack"
+	"github.com/ArcavenAE/sideshow/internal/release"
+)
+
+const setupUsage = "usage: sideshow setup [--repo <path>] [--from <pack>=<path>]... [--dry-run] [--allow-outside <path>]..."
+
+type setupOptions struct {
+	repoDir      string
+	from         map[string]string
+	dryRun       bool
+	allowOutside []string
+}
+
+// setupStep is what setup decided to do for one declared pack.
+type setupStep struct {
+	name string
+	want lockfile.Pack
+	// install is nil when the version is already in the store.
+	install     *pack.InstallOptions
+	installFrom string
+	enable      bool
+	notes       []string
+}
+
+func parseSetupArgs(args []string) (*setupOptions, error) {
+	repoDir, err := os.Getwd()
+	if err != nil {
+		return nil, fmt.Errorf("resolve working directory: %w", err)
+	}
+	opts := &setupOptions{repoDir: repoDir, from: map[string]string{}}
+	for i := 0; i < len(args); i++ {
+		if v, next, ok, err := allowOutsideArg(args, i); ok {
+			if err != nil {
+				return nil, err
+			}
+			opts.allowOutside, i = append(opts.allowOutside, v), next
+			continue
+		}
+		switch args[i] {
+		case "--repo":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("--repo requires a path")
+			}
+			i++
+			opts.repoDir = args[i]
+		case "--from":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("--from requires <pack>=<path>")
+			}
+			i++
+			name, path, ok := strings.Cut(args[i], "=")
+			if !ok || name == "" || path == "" {
+				return nil, fmt.Errorf("--from requires <pack>=<path>, got %q", args[i])
+			}
+			opts.from[name] = path
+		case "--dry-run":
+			opts.dryRun = true
+		default:
+			return nil, fmt.Errorf("unknown argument: %s\n%s", args[i], setupUsage)
+		}
+	}
+	if opts.repoDir, err = filepath.Abs(opts.repoDir); err != nil {
+		return nil, fmt.Errorf("resolve repo dir: %w", err)
+	}
+	return opts, nil
+}
+
+// runSetup brings this machine up to what the repo's sideshow.lock declares.
+// Every pack is checked before any is installed or enabled, so a refusal
+// leaves the store and the repo as they were. It writes no Claude Code
+// permissions and never activates a persona.
+func runSetup(args []string) error {
+	opts, err := parseSetupArgs(args)
+	if err != nil {
+		return err
+	}
+	lock, err := lockfile.Load(filepath.Join(opts.repoDir, lockfile.Name))
+	if err != nil {
+		return err
+	}
+	for name := range opts.from {
+		if _, ok := lock.Packs[name]; !ok {
+			return fmt.Errorf("--from names %q, which %s does not declare", name, lockfile.Name)
+		}
+	}
+
+	var cleanups []func()
+	defer func() {
+		for _, c := range cleanups {
+			c()
+		}
+	}()
+
+	led, err := ledger.Load(ledger.Path())
+	if err != nil {
+		return err
+	}
+
+	var steps []setupStep
+	var refusals []string
+	for _, name := range lock.Names() {
+		step, cleanup, err := planSetup(name, lock.Packs[name], opts, led)
+		if cleanup != nil {
+			cleanups = append(cleanups, cleanup)
+		}
+		if err != nil {
+			refusals = append(refusals, err.Error())
+			continue
+		}
+		steps = append(steps, step)
+	}
+	if len(refusals) > 0 {
+		return fmt.Errorf("setup changed nothing:\n%s", strings.Join(refusals, "\n"))
+	}
+
+	for _, s := range steps {
+		if err := applySetup(s, opts); err != nil {
+			return fmt.Errorf("%s: %w (earlier packs stay set up; re-run setup after fixing this)", s.name, err)
+		}
+	}
+	return nil
+}
+
+func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.Ledger) (setupStep, func(), error) {
+	step := setupStep{name: name, want: want}
+
+	if want.ActivationRequired {
+		switch row := led.RepoRow(opts.repoDir, name); {
+		case row == nil:
+			step.enable = true
+		case row.Version != want.Version:
+			return step, nil, fmt.Errorf(
+				"%s %s is enabled in this repo, but %s pins %s; run 'sideshow disable %s' here, then 'sideshow setup' again",
+				name, row.Version, lockfile.Name, want.Version, name)
+		}
+	}
+
+	versions, _, err := pack.InstalledVersions(name)
+	if err != nil && !os.IsNotExist(err) {
+		return step, nil, fmt.Errorf("%s: read the store: %w", name, err)
+	}
+	if slices.Contains(versions, want.Version) {
+		note, err := checkInstalledPin(name, want)
+		if err != nil {
+			return step, nil, err
+		}
+		if note != "" {
+			step.notes = append(step.notes, note)
+		}
+		return step, nil, nil
+	}
+
+	from := opts.from[name]
+	if from == "" {
+		return step, nil, fmt.Errorf(
+			"%s %s is not installed. Download its release, then run 'sideshow setup --from %s=<release folder>':\n"+
+				"  gh release download %s-v%s -R ArcavenAE/sideshow-packs -D <release folder>",
+			name, want.Version, name, name, want.Version)
+	}
+
+	step.installFrom = from
+	step.install = &pack.InstallOptions{Activate: false}
+	var cleanup func()
+	if _, _, ok := release.Locate(from); ok {
+		verifier, err := installVerifier()
+		if err != nil {
+			return step, nil, err
+		}
+		res, err := release.Verify(from, name, verifier, release.Options{SHA256: want.SHA256})
+		if err != nil {
+			return step, nil, fmt.Errorf("refusing %s: %w", from, err)
+		}
+		cleanup = res.Cleanup
+		step.notes = append(step.notes, res.Warnings...)
+		step.installFrom = res.Root
+		step.install.TarballSHA256 = res.TarballSHA256
+		step.install.Verified = true
+	} else if want.SHA256 != "" {
+		return step, nil, fmt.Errorf("%s: %s pins a sha256, which only a signed release can satisfy; %s is not one", name, lockfile.Name, from)
+	}
+
+	if got := pack.DetectVersion(step.installFrom); got != want.Version {
+		return step, cleanup, fmt.Errorf("%s: %s pins %s, but %s holds %s", name, lockfile.Name, want.Version, from, got)
+	}
+	return step, cleanup, nil
+}
+
+// checkInstalledPin compares the pin with what the registry recorded. The
+// registry keeps a digest for one version per pack, so the note says when
+// there is nothing to compare.
+func checkInstalledPin(name string, want lockfile.Pack) (string, error) {
+	if want.SHA256 == "" {
+		return "", nil
+	}
+	packs, err := pack.List()
+	if err != nil {
+		return "", fmt.Errorf("%s: read the registry: %w", name, err)
+	}
+	for _, p := range packs {
+		if p.Name == name && p.Version == want.Version && p.TarballSHA256 != "" {
+			if p.TarballSHA256 != want.SHA256 {
+				return "", fmt.Errorf("%s %s was installed from sha256 %s, but %s pins %s",
+					name, want.Version, p.TarballSHA256, lockfile.Name, want.SHA256)
+			}
+			return "", nil
+		}
+	}
+	return fmt.Sprintf("sha256 pin not re-checked: the store records no digest for installed %s %s", name, want.Version), nil
+}
+
+func applySetup(s setupStep, opts *setupOptions) error {
+	for _, n := range s.notes {
+		fmt.Printf("note: %s\n", n)
+	}
+	if opts.dryRun {
+		if s.install != nil {
+			fmt.Printf("would install %s %s\n", s.name, s.want.Version)
+		}
+		if s.enable {
+			fmt.Printf("would enable %s %s in %s\n", s.name, s.want.Version, opts.repoDir)
+		}
+		if s.install == nil && !s.enable {
+			fmt.Printf("%s %s: nothing to do\n", s.name, s.want.Version)
+		}
+		return nil
+	}
+
+	if s.install != nil {
+		if err := pack.Install(s.name, s.installFrom, *s.install); err != nil {
+			return err
+		}
+	}
+	switch {
+	case s.enable:
+		if err := enable.Enable(enable.Options{
+			Pack:         s.name,
+			Version:      s.want.Version,
+			RepoDir:      opts.repoDir,
+			AllowOutside: opts.allowOutside,
+		}); err != nil {
+			return err
+		}
+		fmt.Printf("To make its agent the repo default, run: sideshow activate %s\n", s.name)
+	case s.want.ActivationRequired:
+		fmt.Printf("%s %s is already enabled in this repo\n", s.name, s.want.Version)
+	default:
+		fmt.Printf("%s %s is installed; %s asks for no activation\n", s.name, s.want.Version, lockfile.Name)
+	}
+	return nil
+}
