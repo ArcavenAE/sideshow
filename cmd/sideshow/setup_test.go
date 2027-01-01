@@ -698,3 +698,75 @@ func TestActivateNeedsLocalSettingsToBeTheirOwnFile(t *testing.T) {
 		t.Errorf("committed settings changed: %s %v", after, err)
 	}
 }
+
+// trackedLocalSettings commits nothing; it stages the local settings, which is
+// enough for git to track them.
+func (e setupEnv) trackedLocalSettings(t *testing.T) {
+	t.Helper()
+	writeSetupFile(t, filepath.Join(e.repo, ".claude", "settings.local.json"), "{}\n", 0o644)
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-f", ".claude/settings.local.json"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = e.repo
+		cmd.Env = []string{"HOME=" + e.home, "PATH=" + os.Getenv("PATH")}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+}
+
+func TestSetupRefusesTrackedLocalSettingsMissingFromTheWorktree(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	e.trackedLocalSettings(t)
+	if err := os.Rename(filepath.Join(e.repo, ".claude"), filepath.Join(t.TempDir(), "claude")); err != nil {
+		t.Fatal(err)
+	}
+	out, code := e.run(t, "setup", "--from", "vsdd-factory="+pluginSource(t, rc1))
+	wantExit(t, code, out, false)
+	wantText(t, out, "tracked by git")
+	if e.installed(rc1) {
+		t.Errorf("a refused setup installed the pack")
+	}
+}
+
+func TestSetupRefusesWhenGitCannotSayWhatItTracks(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	e.trackedLocalSettings(t)
+	writeSetupFile(t, filepath.Join(e.repo, ".git", "index"), "not an index\n", 0o644)
+	out, code := e.run(t, "setup", "--from", "vsdd-factory="+pluginSource(t, rc1))
+	wantExit(t, code, out, false)
+	wantText(t, out, "cannot tell whether git tracks")
+	if e.installed(rc1) {
+		t.Errorf("a refused setup installed the pack")
+	}
+}
+
+// An install stopped after the copy is refused by setup, and the command setup
+// prints brings the clone to a finished one.
+func TestSetupRecoversAnInstallStoppedAtTheRegistry(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	src := pluginSource(t, rc1)
+	registry := filepath.Join(e.data, "registry.yaml")
+	if err := os.Symlink(filepath.Join(e.data, "missing", "registry.yaml"), registry); err != nil {
+		t.Fatal(err)
+	}
+	out, code := e.run(t, "install", "vsdd-factory", "--from", src, "--no-permissions")
+	wantExit(t, code, out, false)
+	if err := os.Remove(registry); err != nil {
+		t.Fatal(err)
+	}
+	out, code = e.run(t, "setup")
+	wantExit(t, code, out, false)
+	wantText(t, out, "did not finish", "sideshow install vsdd-factory --from")
+
+	e.mustRunSetup(t, "install", "vsdd-factory", "--from", src, "--force", "--no-permissions")
+	e.mustRunSetup(t, "setup")
+	out, code = e.run(t, "list")
+	wantExit(t, code, out, true)
+	wantText(t, out, "vsdd-factory", rc1)
+}
