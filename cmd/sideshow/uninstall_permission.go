@@ -2,8 +2,10 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,17 +27,35 @@ func offerPermissionRemoval(in io.Reader, out io.Writer, isTerminal bool, packsD
 	paths := []string{"/" + dir, dir}
 	answers := bufio.NewReader(in)
 	targets := make([]string, len(files))
+	held := make([]*permissions.SettingsFile, len(files))
+	failed := make([]error, len(files))
+	defer func() {
+		for _, f := range held {
+			if f != nil {
+				_ = f.Close()
+			}
+		}
+	}()
 	for i, file := range files {
-		// A file that does not resolve is read by its own name, which
-		// reports why.
-		targets[i] = file
-		if target, err := filepath.EvalSymlinks(file); err == nil {
+		target, err := filepath.EvalSymlinks(file)
+		if err == nil {
 			targets[i] = target
+			held[i], err = permissions.OpenSettings(target)
+		}
+		// A missing file has no rule; any other failure is reported.
+		if !errors.Is(err, fs.ErrNotExist) {
+			failed[i] = err
 		}
 	}
 	for i, file := range files {
-		target := targets[i]
-		allow, err := permissions.AllowRules(target)
+		f := held[i]
+		if f == nil {
+			if failed[i] != nil {
+				_, _ = fmt.Fprintf(out, "warning: %s: %v\n", file, failed[i])
+			}
+			continue
+		}
+		allow, err := f.AllowRules()
 		if err != nil {
 			_, _ = fmt.Fprintf(out, "warning: %s: %v\n", file, err)
 			continue
@@ -68,11 +88,11 @@ func offerPermissionRemoval(in io.Reader, out io.Writer, isTerminal bool, packsD
 			_, _ = fmt.Fprintln(out, "Left in place: a pack was installed while you were deciding.")
 			return nil
 		}
-		if now, err := filepath.EvalSymlinks(file); err != nil || now != target {
+		if now, err := filepath.EvalSymlinks(file); err != nil || now != targets[i] || !f.InPlace() {
 			_, _ = fmt.Fprintf(out, "Left in place: %s changed while you were deciding.\n", file)
 			continue
 		}
-		if err := permissions.CutAllowRules(target, rules); err != nil {
+		if err := f.CutAllowRules(rules); err != nil {
 			_, _ = fmt.Fprintf(out, "warning: %s: %v\n", file, err)
 			continue
 		}
