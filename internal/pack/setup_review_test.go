@@ -63,7 +63,9 @@ func TestInstallLeavesTheTargetOfALinkedMark(t *testing.T) {
 	keep := filepath.Join(t.TempDir(), "keep")
 	reviewWrite(t, keep, "keep\n", 0o644)
 	reviewLink(t, keep, filepath.Join(PacksDir(), "demo", ".installing-1.0.0"))
-	_ = Install("demo", reviewSource(t), InstallOptions{})
+	if err := Install("demo", reviewSource(t), InstallOptions{}); err != nil {
+		t.Errorf("install did not replace the linked mark: %v", err)
+	}
 	wantBytes(t, keep, "keep\n")
 }
 

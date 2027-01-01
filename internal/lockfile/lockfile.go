@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/BurntSushi/toml"
 )
@@ -49,21 +50,22 @@ var (
 // maxSize is far above any real lock.
 const maxSize = 1 << 20
 
-// readBounded reads a regular file of at most maxSize bytes. The type is
-// checked before the open, since opening a pipe can block.
+// readBounded reads a regular file of at most maxSize bytes.
 func readBounded(path string) ([]byte, error) {
-	info, err := os.Stat(path)
+	// Non-blocking, so opening a pipe returns; the type is then read from
+	// what was opened. A link to a regular file is accepted.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("not a regular file")
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
 	if err != nil {
 		return nil, err
@@ -79,6 +81,9 @@ func readBounded(path string) ([]byte, error) {
 func Load(path string) (*Lock, error) {
 	data, err := readBounded(path)
 	if errors.Is(err, fs.ErrNotExist) {
+		if _, linkErr := os.Lstat(path); linkErr == nil {
+			return nil, fmt.Errorf("%s is a link to a missing file", path)
+		}
 		return nil, fmt.Errorf("no %s at %s: the repo declares no packs", Name, path)
 	}
 	if err != nil {

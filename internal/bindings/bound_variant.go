@@ -58,14 +58,10 @@ func RenderBoundVariant(storeRoot string, inv *PluginInventory, packName, prefix
 	if err := preserve.Check(destDir); err != nil {
 		return nil, err
 	}
-	// A destination named inside the store must also be inside it on disk.
+	// A destination named inside the store must also be there on disk. One
+	// named elsewhere is a caller's injected BoundDir; enable's own is inside.
 	if rel, err := filepath.Rel(pack.SideshowDir(), destDir); err == nil && filepath.IsLocal(rel) {
-		onDisk, err := pack.InStore(destDir)
-		if err != nil {
-			return nil, err
-		}
-		// The protection above reads the name; this reads the location.
-		if err := preserve.Check(onDisk); err != nil {
+		if err := pack.CheckInStore(destDir); err != nil {
 			return nil, err
 		}
 	}

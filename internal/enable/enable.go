@@ -40,6 +40,12 @@ type Options struct {
 	// OverrideStaleLock permits proceeding past an EXPIRED factory
 	// lock and the soft in-flight signals. Hard signals never pass.
 	OverrideStaleLock bool
+	// NoOverrideFlag leaves the flag out of a refusal, for a caller that
+	// does not take it.
+	NoOverrideFlag bool
+	// InstalledRoot is where Preflight's pack will be once installed; set, it
+	// also has the settings merge checked against that path.
+	InstalledRoot string
 	// StoreRoot, Prefix, and BoundDir are resolved from the
 	// registry/activation and the sideshow data dir when empty; tests
 	// inject them.
@@ -265,8 +271,13 @@ func Preflight(opts Options, root string) error {
 	if err != nil {
 		return fmt.Errorf("activation unreadable for %s: %w", opts.Pack, err)
 	}
-	_, err = preflight(opts, root, act.Prefix(opts.Pack), act != nil && act.PerRepoRequired)
-	return err
+	if _, err := preflight(opts, root, act.Prefix(opts.Pack), act != nil && act.PerRepoRequired); err != nil {
+		return err
+	}
+	if opts.InstalledRoot == "" {
+		return nil
+	}
+	return bindings.CheckEnvShim(settingsFile(opts.RepoDir, opts.Scope), "CLAUDE_PLUGIN_ROOT", opts.InstalledRoot)
 }
 
 func preflight(opts Options, storeRoot, prefix string, perRepoRequired bool) (preflightResult, error) {
@@ -311,6 +322,9 @@ func preflight(opts Options, storeRoot, prefix string, perRepoRequired bool) (pr
 		return none, fmt.Errorf("enable refused:\n%s", guard.Refusal())
 	}
 	if guard.InFlight() && !opts.OverrideStaleLock {
+		if opts.NoOverrideFlag {
+			return none, fmt.Errorf("enable refused:\n%s", guard.Refusal())
+		}
 		return none, fmt.Errorf("enable refused (pass --override-stale-lock to proceed past these):\n%s", guard.Refusal())
 	}
 	if report.Refuse() {
