@@ -1,0 +1,136 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// permissionFile writes a settings file with both forms of the store rule and
+// one rule of the user's own.
+func permissionFile(t *testing.T, path, packsDir string) {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{
+		"model": "x",
+		"permissions": map[string]any{"allow": []string{
+			"Read(/" + packsDir + "/)", "Read(" + packsDir + "/)", "Bash(ls)",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSetupFile(t, path, string(data), 0o644)
+}
+
+func allowRules(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s.Permissions.Allow
+}
+
+func TestOfferPermissionRemoval(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		answer   string
+		terminal bool
+		removed  bool
+	}{
+		"yes":            {"y\n", true, true},
+		"bare enter":     {"\n", true, false},
+		"no":             {"n\n", true, false},
+		"closed input":   {"", true, false},
+		"not a terminal": {"y\n", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			file := filepath.Join(t.TempDir(), "settings.json")
+			permissionFile(t, file, "/store/packs")
+			before, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out strings.Builder
+			if err := offerPermissionRemoval(strings.NewReader(c.answer), &out, c.terminal, "/store/packs", []string{file}); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), "Read(//store/packs/)") {
+				t.Errorf("the rule is not named: %q", out.String())
+			}
+			if c.removed {
+				if got := allowRules(t, file); !slices.Equal(got, []string{"Bash(ls)"}) {
+					t.Errorf("rules left = %v, want only the user's own", got)
+				}
+				return
+			}
+			if after, err := os.ReadFile(file); err != nil || string(after) != string(before) {
+				t.Errorf("the file changed without a yes: %s %v", after, err)
+			}
+		})
+	}
+}
+
+// Uninstall names the rule only once no pack is left, and leaves it unless a
+// person says yes.
+func TestUninstallOffersThePermissionRuleWithTheLastPack(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	e.installSkillPack(t, "other", "1.0.0")
+	packs := filepath.Join(e.data, "packs")
+	file := filepath.Join(e.home, ".claude", "settings.json")
+	permissionFile(t, file, packs)
+	rule := "Read(/" + packs + "/)"
+
+	out, code := e.run(t, "uninstall", "demo", "--yes")
+	wantExit(t, code, out, true)
+	if strings.Contains(out, rule) {
+		t.Errorf("offered while a pack is left:\n%s", out)
+	}
+	out, code = e.run(t, "uninstall", "other", "--yes")
+	wantExit(t, code, out, true)
+	wantText(t, out, rule)
+	if got := allowRules(t, file); len(got) != 3 {
+		t.Errorf("removed without a yes: %v", got)
+	}
+}
+
+// A skill whose version folder is gone cannot be compared, so it stays.
+func TestUninstallKeepsASyncedSkillWhenItsVersionFolderIsGone(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	e.mustRun(t, "commands", "sync")
+	dir := e.versionDir("demo", "1.0.0")
+	writable(t, dir)
+	moved := filepath.Join(t.TempDir(), "gone")
+	if err := os.Rename(dir, moved); err != nil {
+		t.Fatal(err)
+	}
+	// A store folder is read-only; unlock it so cleanup works.
+	t.Cleanup(func() {
+		_ = filepath.WalkDir(moved, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				_ = os.Chmod(p, 0o755)
+			}
+			return nil
+		})
+	})
+	out, code := e.run(t, "uninstall", "demo", "--yes")
+	wantExit(t, code, out, true)
+	wantPresent(t, e.skill("demo-hello"))
+	wantText(t, out, "kept "+e.skill("demo-hello"))
+}
