@@ -191,6 +191,14 @@ func TestSetupInstallsAndEnablesFromASource(t *testing.T) {
 	}
 	wantText(t, e.ledger(t), "version: "+rc1)
 	wantText(t, out, "sideshow activate vsdd-factory")
+	for _, p := range []string{filepath.Join(".claude", "skills", "vsdd-factory-jira"), filepath.Join("plugins", "vsdd-factory")} {
+		if _, err := os.Stat(filepath.Join(e.repo, p)); err != nil {
+			t.Errorf("enable did not bind %s: %v", p, err)
+		}
+	}
+	if agents, err := os.ReadDir(filepath.Join(e.repo, ".claude", "agents")); err != nil || len(agents) == 0 {
+		t.Errorf("enable bound no agents: %v", err)
+	}
 	settings, err := os.ReadFile(filepath.Join(e.repo, ".claude", "settings.local.json"))
 	if err != nil {
 		t.Fatalf("enable wrote no local settings: %v", err)
@@ -334,17 +342,20 @@ func TestSetupDoesNotTakeAPartialInstallAsInstalled(t *testing.T) {
 
 	out, code := e.run(t, "setup")
 	wantExit(t, code, out, false)
-	wantText(t, out, "did not finish", "--from vsdd-factory=")
+	wantText(t, out, "did not finish", "sideshow install vsdd-factory --from")
 	if e.ledger(t) != "" {
 		t.Errorf("a partial store copy was enabled")
 	}
 
 	out, code = e.run(t, "setup", "--from", "vsdd-factory="+src)
-	wantExit(t, code, out, true)
-	skill := filepath.Join(e.data, "packs", "vsdd-factory", rc1, "skills", "jira", "SKILL.md")
-	if _, err := os.Stat(skill); err != nil {
-		t.Errorf("re-running with --from did not complete the copy: %v", err)
+	wantExit(t, code, out, false)
+	wantText(t, out, "did not finish", "sideshow install vsdd-factory --from "+src+" --force")
+	if e.ledger(t) != "" {
+		t.Errorf("setup wrote over a partial store copy by itself")
 	}
+
+	e.mustRunSetup(t, "install", "vsdd-factory", "--from", src, "--force", "--no-permissions")
+	e.mustRunSetup(t, "setup")
 }
 
 func TestSetupDoesNotTrustALedgerRowWithNothingInTheRepo(t *testing.T) {
@@ -403,4 +414,85 @@ func TestSetupDryRunSaysEnableChecksComeLater(t *testing.T) {
 	out, code := e.run(t, "setup", "--dry-run", "--from", "vsdd-factory="+pluginSource(t, rc1))
 	wantExit(t, code, out, true)
 	wantText(t, out, "enable runs its own checks only when it is done")
+}
+
+// nothingChanged fails if setup wrote to the store, registry, ledger or repo.
+func (e setupEnv) nothingChanged(t *testing.T) {
+	t.Helper()
+	for _, p := range []string{
+		filepath.Join(e.data, "packs"), filepath.Join(e.data, "registry.yaml"),
+		filepath.Join(e.data, "repo-bindings.yaml"), filepath.Join(e.repo, ".claude"), filepath.Join(e.repo, "plugins"),
+	} {
+		if _, err := os.Lstat(p); err == nil {
+			t.Errorf("a refused setup left %s", p)
+		}
+	}
+}
+
+func TestSetupChecksEveryPackBeforeWritingAny(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, false, "\n[packs.zeta]\nversion = \"2.0.0\"\n"))
+	bad := filepath.Join(t.TempDir(), "zeta")
+	writeSetupFile(t, filepath.Join(bad, "package.json"), `{"version": "2.0.0"}`, 0o644)
+	for _, extra := range [][]string{{"--dry-run"}, nil} {
+		args := append([]string{"setup", "--from", "vsdd-factory=" + pluginSource(t, rc1), "--from", "zeta=" + bad}, extra...)
+		out, code := e.run(t, args...)
+		wantExit(t, code, out, false)
+		wantText(t, out, "setup changed nothing", "zeta")
+		e.nothingChanged(t)
+	}
+}
+
+func TestSetupRunsEnableChecksBeforeInstalling(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	src := pluginSource(t, rc1)
+	bin := filepath.Join(src, "hooks", "dispatcher", "bin", setupPlatform(t), "factory-dispatcher")
+	if err := os.Chmod(bin, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, extra := range [][]string{{"--dry-run"}, nil} {
+		out, code := e.run(t, append([]string{"setup", "--from", "vsdd-factory=" + src}, extra...)...)
+		wantExit(t, code, out, false)
+		wantText(t, out, "setup changed nothing", "dispatcher")
+		e.nothingChanged(t)
+	}
+}
+
+func TestSetupRefusesAProjectScopeEnable(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	e.mustRunSetup(t, "install", "vsdd-factory", "--from", pluginSource(t, rc1), "--no-permissions")
+	e.mustRunSetup(t, "enable", "vsdd-factory", "--scope", "project")
+	out, code := e.run(t, "setup")
+	wantExit(t, code, out, false)
+	wantText(t, out, "scope project", "sideshow disable vsdd-factory")
+}
+
+func TestSetupRefusesALibrarySource(t *testing.T) {
+	t.Parallel()
+	for name, files := range map[string]map[string]string{
+		"company.toml only": {"company.toml": "name = \"vsdd-factory\"\nversion = \"" + rc1 + "\"\n"},
+		"two versions": {
+			"company.toml": "name = \"vsdd-factory\"\nversion = \"" + rc2 + "\"\n",
+			"pack.yaml":    "name: vsdd-factory\nversion: " + rc1 + "\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newSetupEnv(t)
+			e.lock(t, lockFor(rc1, false, ""))
+			src := filepath.Join(t.TempDir(), "lib")
+			for f, body := range files {
+				writeSetupFile(t, filepath.Join(src, f), body, 0o644)
+			}
+			out, code := e.run(t, "setup", "--from", "vsdd-factory="+src)
+			wantExit(t, code, out, false)
+			wantText(t, out, "setup does not install libraries")
+			e.nothingChanged(t)
+		})
+	}
 }
