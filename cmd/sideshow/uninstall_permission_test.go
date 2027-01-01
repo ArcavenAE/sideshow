@@ -74,12 +74,38 @@ func TestOfferPermissionRemoval(t *testing.T) {
 				if got := allowRules(t, file); !slices.Equal(got, []string{"Bash(ls)"}) {
 					t.Errorf("rules left = %v, want only the user's own", got)
 				}
+				if data, err := os.ReadFile(file); err != nil || !strings.Contains(string(data), `"model": "x"`) {
+					t.Errorf("the rest of the file did not survive: %s %v", data, err)
+				}
 				return
 			}
 			if after, err := os.ReadFile(file); err != nil || string(after) != string(before) {
 				t.Errorf("the file changed without a yes: %s %v", after, err)
 			}
 		})
+	}
+}
+
+// Only a file that has the rule is named and rewritten.
+func TestOfferPermissionRemovalLeavesAFileWithoutTheRule(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	with, without := filepath.Join(dir, "with.json"), filepath.Join(dir, "without.json")
+	permissionFile(t, with, "/store/packs")
+	const own = `{"permissions":{"allow":["Bash(ls)"]}}`
+	writeSetupFile(t, without, own, 0o644)
+	var out strings.Builder
+	if err := offerPermissionRemoval(strings.NewReader("y\ny\n"), &out, true, "/store/packs", []string{without, with}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), without) {
+		t.Errorf("named a file without the rule: %q", out.String())
+	}
+	if data, err := os.ReadFile(without); err != nil || string(data) != own {
+		t.Errorf("rewrote a file without the rule: %s %v", data, err)
+	}
+	if got := allowRules(t, with); !slices.Equal(got, []string{"Bash(ls)"}) {
+		t.Errorf("rules left = %v, want only the user's own", got)
 	}
 }
 
