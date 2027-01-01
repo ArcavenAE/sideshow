@@ -33,6 +33,7 @@ var inPlaceAllowlist = map[string]string{
 	"internal/lockfile/lockfile.go:readBounded":                "out: opens the lock read-only, non-blocking; writes nothing",
 	"internal/pack/store_lock.go:LockStore":                    "out: opens the empty .store.lock file only to hold flock; writes no bytes",
 	"internal/pack/registry_lock.go:UpdateRegistry":            "out: opens the empty .registry.lock file only to hold flock; writes no bytes",
+	"internal/permissions/settingsfile.go:OpenSettings":        "out: holds the settings folder open; its one write is a synced temp file renamed over the target",
 }
 
 // findInPlaceWriters returns "<path>:<function>" (or "<path>:var <name>"
