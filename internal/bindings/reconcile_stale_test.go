@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -135,5 +136,31 @@ func TestReconcileStillRemovesAStaleCommand(t *testing.T) {
 	reconcileStale(t, "markdown-command", old, 1)
 	if _, err := os.Lstat(old); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("stale command still there: %s (%v)", old, err)
+	}
+}
+
+// With a relative config dir the recorded paths are relative, and the warning
+// has to say that this is why they stay.
+func TestReconcileSaysARelativePathIsNotCleanAndAbsolute(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("SIDESHOW_HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", "cfg")
+	old := filepath.Join("cfg", "skills", "old")
+	mustWrite(t, filepath.Join(old, "SKILL.md"))
+	out := captureStderr(t, func() { reconcileStale(t, "skill-dir", old, 0) })
+	wantKept(t, old)
+	if !strings.Contains(out, "it is not a clean absolute path directly in ") {
+		t.Errorf("the warning does not give the reason: %q", out)
+	}
+}
+
+// A recorded path that cannot be examined is reported, not passed over.
+func TestReconcileWarnsAboutAPathItCannotExamine(t *testing.T) {
+	e := newStaleEnv(t)
+	long := filepath.Join(e.config, "skills", strings.Repeat("a", 5000))
+	out := captureStderr(t, func() { reconcileStale(t, "skill-dir", long, 0) })
+	if !strings.Contains(out, long) {
+		t.Errorf("nothing was said about the path: %q", out)
 	}
 }
