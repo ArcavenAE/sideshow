@@ -795,3 +795,60 @@ func TestSetupRefusesACheckoutWhenGitIsNotInstalled(t *testing.T) {
 		t.Errorf("a refused setup installed the pack")
 	}
 }
+
+// Only an exit of 0 is an answer from git about what it tracks.
+func TestSetupRefusesWhenGitExitsOne(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	e.trackedLocalSettings(t)
+	src := pluginSource(t, rc1)
+	stub := t.TempDir()
+	writeSetupFile(t, filepath.Join(stub, "git"), "#!/bin/sh\nexit 1\n", 0o755)
+	cmd := exec.Command(e.bin, "setup", "--from", "vsdd-factory="+src)
+	cmd.Dir = e.repo
+	cmd.Env = []string{
+		"HOME=" + e.home,
+		"SIDESHOW_HOME=" + e.data,
+		"CLAUDE_CONFIG_DIR=" + filepath.Join(e.home, ".claude"),
+		"PATH=" + stub,
+	}
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Errorf("setup succeeded, want a refusal")
+	}
+	wantText(t, string(out), "cannot tell whether git tracks")
+	if e.installed(rc1) {
+		t.Errorf("a refused setup installed the pack")
+	}
+}
+
+func TestSetupRefusesTrackedSettingsThroughALinkToASubfolder(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	root := e.repo
+	project := filepath.Join(root, "project")
+	writeSetupFile(t, filepath.Join(project, "sideshow.lock"), lockFor(rc1, true, ""), 0o644)
+	writeSetupFile(t, filepath.Join(project, ".claude", "settings.local.json"), "{}\n", 0o644)
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-f", "project/.claude/settings.local.json"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		cmd.Env = []string{"HOME=" + e.home, "PATH=" + os.Getenv("PATH")}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.Rename(filepath.Join(project, ".claude"), filepath.Join(t.TempDir(), "claude")); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(project, link); err != nil {
+		t.Fatal(err)
+	}
+	out, code := e.run(t, "setup", "--repo", link, "--from", "vsdd-factory="+pluginSource(t, rc1))
+	wantExit(t, code, out, false)
+	wantText(t, out, "tracked by git")
+	if e.installed(rc1) {
+		t.Errorf("a refused setup installed the pack")
+	}
+}
