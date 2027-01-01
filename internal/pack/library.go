@@ -110,6 +110,9 @@ func installLibrary(name, source string, opts InstallOptions) error {
 
 	nameDir := filepath.Join(PacksDir(), name)
 	dest := filepath.Join(nameDir, version)
+	if err := CheckInStore(dest); err != nil {
+		return err
+	}
 	// A version in the store with no recorded hash is what an install that
 	// failed after its rename leaves. It can be finished from the same source.
 	finishing := false

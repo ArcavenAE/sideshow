@@ -677,6 +677,9 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 
 	// Create destination
 	destDir := filepath.Join(PacksDir(), name, version)
+	if err := CheckInStore(destDir); err != nil {
+		return err
+	}
 	if !opts.Force {
 		installed, err := versionInstalled(destDir)
 		if err != nil {
