@@ -172,3 +172,51 @@ func TestUninstallRefusesWhatIsNotInstalled(t *testing.T) {
 	}
 	wantPresent(t, e.versionDir("demo", "1.0.0"))
 }
+
+// outsideDir is a folder outside the store holding one file that must survive.
+func outsideDir(t *testing.T) (dir, file string) {
+	t.Helper()
+	dir = filepath.Join(t.TempDir(), "outside")
+	file = filepath.Join(dir, "keep.txt")
+	writeSetupFile(t, file, "keep\n", 0o644)
+	return dir, file
+}
+
+func TestUninstallRefusesAVersionThatIsALinkOutOfTheStore(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	e.installSkillPack(t, "demo", "1.1.0")
+	dir, file := outsideDir(t)
+	link := e.versionDir("demo", "0.9.0")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range []string{"demo@0.9.0", "demo"} {
+		out, code := e.run(t, "uninstall", arg, "--yes")
+		wantExit(t, code, out, false)
+		wantText(t, out, "is a link", link)
+	}
+	wantPresent(t, file, link, e.versionDir("demo", "1.0.0"))
+}
+
+func TestUninstallRefusesARegistryPathOutsideTheStore(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	dir, file := outsideDir(t)
+	writeSetupFile(t, filepath.Join(e.data, "registry.yaml"),
+		"packs:\n  - name: demo\n    version: 1.0.0\n    path: "+dir+"\n", 0o644)
+	out, code := e.run(t, "uninstall", "demo", "--yes")
+	wantExit(t, code, out, false)
+	wantText(t, out, "outside the store", dir)
+	wantPresent(t, file, e.versionDir("demo", "1.0.0"))
+}
+
+func TestUninstallRemovesTheActiveVersionWhenItIsTheLast(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	e.mustRun(t, "uninstall", "demo@1.0.0", "--yes")
+	wantGone(t, filepath.Join(e.data, "packs", "demo"))
+}
