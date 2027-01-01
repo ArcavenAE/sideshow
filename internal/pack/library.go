@@ -186,6 +186,13 @@ func installLibrary(name, source string, opts InstallOptions) error {
 	if err := freeze(dest); err != nil {
 		return unfinished(fmt.Errorf("freeze %s: %w", dest, err))
 	}
+	list, err := RecordTree(dest)
+	if err == nil {
+		err = WriteFileList(dest, list)
+	}
+	if err != nil {
+		return unfinished(err)
+	}
 	activated, err := recordLibrary(name, version, hash, opts)
 	if err != nil {
 		return unfinished(err)

@@ -156,6 +156,14 @@ func RenderBoundVariant(storeRoot string, inv *PluginInventory, packName, prefix
 	if err := translateExecManifest(storeRoot, destDir, inv, prefix); err != nil {
 		return nil, err
 	}
+	// destDir was cleared above, so all in it is this render.
+	list, err := pack.RecordTree(destDir)
+	if err != nil {
+		return nil, fmt.Errorf("list bound variant: %w", err)
+	}
+	if err := pack.WriteFileList(destDir, list); err != nil {
+		return nil, err
+	}
 
 	return out, nil
 }

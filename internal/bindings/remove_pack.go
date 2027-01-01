@@ -119,13 +119,29 @@ func checkRecordedPath(path string) error {
 	skills, commands := filepath.Clean(claudeSkillsDir()), filepath.Clean(claudeCommandsDir())
 	if filepath.IsAbs(path) && filepath.Clean(path) == path {
 		if parent := filepath.Dir(path); parent == skills || parent == commands {
-			return nil
+			return checkPhysical(parent, path)
 		}
 	}
 	return fmt.Errorf("nothing was removed: the sync manifest records %s, which is not an entry directly in %s or %s.\n"+
 		"If sync ran with another CLAUDE_CONFIG_DIR, run uninstall again with that value. "+
 		"'sideshow commands sync' rewrites the record for this one and leaves the files under the other folder",
 		path, skills, commands)
+}
+
+// checkPhysical applies the protected-state floor to where path is on disk.
+// The skills or commands folder may be a link, which sync writes through too.
+func checkPhysical(parent, path string) error {
+	real, err := filepath.EvalSymlinks(parent)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("nothing was removed: resolve %s: %w", parent, err)
+	}
+	if err := preserve.Check(filepath.Join(real, filepath.Base(path))); err != nil {
+		return fmt.Errorf("nothing was removed: %s leads to %s: %w", parent, real, err)
+	}
+	return nil
 }
 
 // render runs the bindings of each installed version being removed against a

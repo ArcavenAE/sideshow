@@ -859,22 +859,29 @@ func consentToPermissions(in io.Reader, out io.Writer, isTerminal bool, packPath
 	return true
 }
 
-// runUse activates an installed pack version and re-syncs bindings so
-// the flip is honest end-to-end (stale artifacts from the previously
-// active version are reconciled away by the sync manifest).
 // afterActivate is where a test looks between the two halves of use.
 var afterActivate = func() {}
 
+// runUse activates an installed pack version and re-syncs bindings so
+// the flip is honest end-to-end (stale artifacts from the previously
+// active version are reconciled away by the sync manifest).
 func runUse(args []string) error {
 	if len(args) < 2 {
 		return fmt.Errorf("usage: sideshow use <pack> <version>")
 	}
 	name, version := args[0], args[1]
 
-	if err := pack.Activate(name, version); err != nil {
+	// One lock over both halves, so nothing changes the store between them.
+	unlock, err := pack.LockStore()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := pack.ActivateLocked(name, version); err != nil {
 		return err
 	}
 	fmt.Printf("Activated %s %s\n", name, version)
+	afterActivate()
 
 	// A plugin-class pack syncs no user-scope bindings, so the sync
 	// summary below reads as a no-op. What use did change is the version
@@ -884,7 +891,7 @@ func runUse(args []string) error {
 		fmt.Printf("  No user-scope bindings are created for %s. 'sideshow enable %s' with no @version now binds %s; repos already enabled keep the version they were enabled with.\n", name, name, version)
 	}
 
-	return bindings.Sync()
+	return bindings.SyncLocked()
 }
 
 func runList() error {

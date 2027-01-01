@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -485,6 +486,11 @@ func Activate(name, version string) error {
 		return err
 	}
 	defer unlock()
+	return ActivateLocked(name, version)
+}
+
+// ActivateLocked is Activate for a caller that holds the store lock.
+func ActivateLocked(name, version string) error {
 	if strings.HasPrefix(version, ".") {
 		return fmt.Errorf("pack %s version %q starts with a dot: dot entries are staging leftovers, not installed versions", name, version)
 	}
@@ -816,6 +822,32 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 		}
 	}()
 
+	// The file list records each thing as it is written, and is saved on
+	// every return, so a removal can tell sideshow's files from others. What
+	// an earlier install of this version listed stays listed.
+	written := map[string]string{}
+	listSaved := false
+	saveList := func() error {
+		list, _, err := ReadFileList(destDir)
+		if err != nil {
+			return err
+		}
+		if list == nil {
+			list = map[string]string{}
+		}
+		maps.Copy(list, written)
+		listSaved = true
+		return WriteFileList(destDir, list)
+	}
+	defer func() {
+		if listSaved {
+			return
+		}
+		if serr := saveList(); serr != nil && retErr == nil {
+			retErr = serr
+		}
+	}()
+
 	// Copy content
 	count := 0
 	err = filepath.WalkDir(sourcePath, func(path string, d fs.DirEntry, err error) error {
@@ -840,6 +872,9 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 		destPath := filepath.Join(destDir, relPath)
 
 		if d.IsDir() {
+			if relPath != "." {
+				written[filepath.ToSlash(relPath)] = listedDir
+			}
 			return os.MkdirAll(destPath, 0o755)
 		}
 
@@ -865,6 +900,7 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 		if err := os.Chmod(destPath, perm); err != nil {
 			return fmt.Errorf("chmod %s: %w", destPath, err)
 		}
+		written[filepath.ToSlash(relPath)] = listedFile(data)
 		count++
 		return nil
 	})
@@ -890,6 +926,9 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 			return fmt.Errorf("freeze store %s: %w", destDir, err)
 		}
 		frozen = true
+		if err := saveList(); err != nil {
+			return err
+		}
 		if err := os.Remove(marker); err != nil {
 			return fmt.Errorf("record the finished install of %s %s: %w", name, version, err)
 		}

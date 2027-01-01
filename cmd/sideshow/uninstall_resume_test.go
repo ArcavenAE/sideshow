@@ -83,6 +83,7 @@ func TestUninstallClaimsNoRecordChangeWhenItFails(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(e.data, 0o755) })
 	out, code := e.run(t, "uninstall", "demo", "--yes")
 	wantExit(t, code, out, false)
+	wantText(t, out, "write sync manifest")
 	if strings.Contains(out, "no longer records") {
 		t.Errorf("a failed run says a record was dropped:\n%s", out)
 	}
@@ -129,7 +130,7 @@ func TestUninstallKeepsWhatWasAddedInsideARenderedCopy(t *testing.T) {
 func TestUninstallRefusesAVersionWithNoFileList(t *testing.T) {
 	t.Parallel()
 	e := syncedDemo(t)
-	moveAway(t, filepath.Join(e.data, "packs", "demo", ".files-1.0.0"))
+	moveAway(t, filepath.Join(e.data, "filelists", "packs", "demo", "1.0.0"))
 	out, code := e.run(t, "uninstall", "demo", "--yes")
 	wantExit(t, code, out, false)
 	wantText(t, out, "--force", "writes over")
@@ -144,7 +145,7 @@ func TestUninstallAfterAForcedInstallKeepsAnAddedFile(t *testing.T) {
 	src := skillSource(t, "demo", "1.0.0")
 	e.mustRun(t, "install", "demo", "--from", src, "--no-permissions")
 	added, edited := e.addToVersion(t, "demo", "1.0.0")
-	moveAway(t, filepath.Join(e.data, "packs", "demo", ".files-1.0.0"))
+	moveAway(t, filepath.Join(e.data, "filelists", "packs", "demo", "1.0.0"))
 	e.mustRun(t, "install", "demo", "--from", src, "--no-permissions", "--force")
 	wantPresent(t, added)
 	if data, err := os.ReadFile(edited); err != nil || strings.Contains(string(data), "# mine") {
@@ -162,7 +163,7 @@ func TestUninstallRemovesALibraryThatMatchesItsTreeHash(t *testing.T) {
 	src := t.TempDir()
 	writeSetupFile(t, filepath.Join(src, "company.toml"), "name = \"lib\"\nversion = \"1.0.0\"\nsource = \"x\"\n", 0o644)
 	e.mustRun(t, "install", "lib", "--from", src, "--no-permissions")
-	moveAway(t, filepath.Join(e.data, "packs", "lib", ".files-1.0.0"))
+	moveAway(t, filepath.Join(e.data, "filelists", "packs", "lib", "1.0.0"))
 	e.mustRun(t, "uninstall", "lib", "--yes")
 	wantGone(t, e.versionDir("lib", "1.0.0"))
 }

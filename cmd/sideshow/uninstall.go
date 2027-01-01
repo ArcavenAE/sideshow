@@ -14,6 +14,7 @@ import (
 	"github.com/ArcavenAE/sideshow/internal/bindings"
 	"github.com/ArcavenAE/sideshow/internal/ledger"
 	"github.com/ArcavenAE/sideshow/internal/pack"
+	"github.com/ArcavenAE/sideshow/internal/treehash"
 )
 
 const uninstallUsage = "usage: sideshow uninstall <pack>[@<version>] [--yes] [--dry-run]"
@@ -25,6 +26,14 @@ type uninstallOptions struct {
 	yes, dryRun   bool
 }
 
+// storeTree is one store or rendered folder and the list of what sideshow
+// wrote in it. record is set when the list has still to be saved.
+type storeTree struct {
+	version, dir string
+	list         map[string]string
+	record       bool
+}
+
 // uninstallPlan is everything one uninstall removes and keeps, computed
 // before any of it.
 type uninstallPlan struct {
@@ -32,10 +41,14 @@ type uninstallPlan struct {
 	versions  []string
 	all       bool
 	bindings  *bindings.PackRemoval
-	storeDirs []string
-	boundDirs []string
-	// markers are left by installs that did not finish.
+	storeDirs []storeTree
+	boundDirs []storeTree
+	// markers are left by installs and removals that did not finish.
 	markers []string
+	// gone are versions with no folder left, whose records remain.
+	gone []string
+	// unlisted are paths sideshow leaves: it has no record of writing them.
+	unlisted []string
 	// keptDirs are folders in the pack's store folder that are not versions.
 	keptDirs []string
 	current  bool
@@ -69,7 +82,7 @@ func parseUninstallArgs(args []string) (*uninstallOptions, error) {
 
 // runUninstall removes versions of a pack from this machine: what install and
 // commands sync wrote, and nothing else. It lists first and removes only with
-// --yes. Repos are never written; an enabled repo blocks the removal.
+// --yes. An enabled repo blocks the removal.
 func runUninstall(args []string) error {
 	opts, err := parseUninstallArgs(args)
 	if err != nil {
@@ -169,22 +182,25 @@ func checkCurrent(packDir string) (bool, error) {
 	return true, nil
 }
 
-// markedVersions returns the versions with a mark of an unfinished install.
-func markedVersions(packDir string) ([]string, error) {
+// markedVersions returns the versions with a mark of an unfinished install or
+// removal, and the staging folders an install left.
+func markedVersions(packDir string) (marked, staging []string, err error) {
 	entries, err := os.ReadDir(packDir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read the store: %w", err)
+		return nil, nil, fmt.Errorf("read the store: %w", err)
 	}
-	var out []string
 	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), ".") {
+			staging = append(staging, filepath.Join(packDir, e.Name()))
+		}
 		if v, ok := strings.CutPrefix(e.Name(), ".installing-"); ok && e.Type().IsRegular() && uninstallComponentRE.MatchString(v) {
-			out = append(out, v)
+			marked = append(marked, v)
 		}
 	}
-	return out, nil
+	return marked, staging, nil
 }
 
 // checkTree refuses a store or bound tree that is not at its own place in the
@@ -233,10 +249,27 @@ func planUninstall(opts *uninstallOptions) (*uninstallPlan, error) {
 			plan.keptDirs = append(plan.keptDirs, filepath.Join(plan.packDir, v))
 		}
 	}
-	marked, err := markedVersions(plan.packDir)
+	marked, staging, err := markedVersions(plan.packDir)
 	if err != nil {
 		return nil, err
 	}
+	// A version whose folder a stopped run removed still has its mark or its
+	// hash, and is finished like any other.
+	pending := slices.Clone(marked)
+	if entry != nil {
+		for v := range entry.TreeSHA256 {
+			if uninstallComponentRE.MatchString(v) {
+				pending = append(pending, v)
+			}
+		}
+	}
+	sort.Strings(pending)
+	for _, v := range pending {
+		if !slices.Contains(dirs, v) && !slices.Contains(installed, v) {
+			installed = append(installed, v)
+		}
+	}
+	sort.Strings(installed)
 	active := []string{current}
 	if entry != nil {
 		active = append(active, entry.Version)
@@ -244,7 +277,7 @@ func planUninstall(opts *uninstallOptions) (*uninstallPlan, error) {
 	switch {
 	case opts.version == "":
 		// A run that stopped part way may have left only the entry or a mark.
-		if len(installed) == 0 && len(marked) == 0 && entry == nil {
+		if len(installed) == 0 && entry == nil {
 			return nil, fmt.Errorf("%s is not installed", opts.name)
 		}
 		plan.versions, plan.all = installed, true
@@ -267,11 +300,11 @@ func planUninstall(opts *uninstallOptions) (*uninstallPlan, error) {
 		}
 	}
 
-	markVersions := plan.versions
 	if plan.all {
-		markVersions = marked
+		plan.keptDirs = append(plan.keptDirs, staging...)
 	}
-	for _, v := range markVersions {
+	// Every tree is checked before anything is removed.
+	for _, v := range plan.versions {
 		marker, found, err := pack.UnfinishedMarker(opts.name, v)
 		if err != nil {
 			return nil, err
@@ -279,9 +312,6 @@ func planUninstall(opts *uninstallOptions) (*uninstallPlan, error) {
 		if found {
 			plan.markers = append(plan.markers, marker)
 		}
-	}
-	// Every tree is checked before anything is removed.
-	for _, v := range plan.versions {
 		dir := filepath.Join(plan.packDir, v)
 		bound := bindings.BoundVariantDir(opts.name, v)
 		for _, d := range []string{dir, bound} {
@@ -289,16 +319,79 @@ func planUninstall(opts *uninstallOptions) (*uninstallPlan, error) {
 				return nil, err
 			}
 		}
-		plan.storeDirs = append(plan.storeDirs, dir)
-		if _, err := os.Lstat(bound); err == nil {
-			plan.boundDirs = append(plan.boundDirs, bound)
+		if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+			plan.gone = append(plan.gone, v)
+		} else {
+			tree, err := planStoreTree(opts.name, v, dir, entry)
+			if err != nil {
+				return nil, err
+			}
+			plan.storeDirs = append(plan.storeDirs, tree)
 		}
+		if _, err := os.Lstat(bound); err == nil {
+			list, ok, err := pack.ReadFileList(bound)
+			if err != nil {
+				return nil, fmt.Errorf("nothing was removed: %w", err)
+			}
+			if !ok {
+				plan.unlisted = append(plan.unlisted, bound)
+				continue
+			}
+			plan.boundDirs = append(plan.boundDirs, storeTree{version: v, dir: bound, list: list})
+		}
+	}
+	for _, t := range append(slices.Clone(plan.boundDirs), plan.storeDirs...) {
+		left, err := pack.Unlisted(t.dir, t.list)
+		if err != nil {
+			return nil, fmt.Errorf("nothing was removed: %w", err)
+		}
+		plan.unlisted = append(plan.unlisted, left...)
 	}
 	plan.bindings, err = bindings.PlanPackRemoval(opts.name, plan.versions, plan.all)
 	if err != nil {
 		return nil, err
 	}
 	return plan, nil
+}
+
+// planStoreTree finds the record of what sideshow wrote in a version folder.
+// A version installed before file lists is taken only if it matches the tree
+// hash in the registry.
+func planStoreTree(name, version, dir string, entry *pack.InstalledPack) (storeTree, error) {
+	t := storeTree{version: version, dir: dir}
+	list, ok, err := pack.ReadFileList(dir)
+	if err != nil {
+		return t, fmt.Errorf("nothing was removed: %w", err)
+	}
+	if ok {
+		t.list = list
+		return t, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return t, fmt.Errorf("nothing was removed: read %s: %w", dir, err)
+	}
+	if len(entries) == 0 {
+		return t, nil
+	}
+	if entry != nil && entry.TreeSHA256[version] != "" {
+		hash, err := treehash.Hash(dir)
+		if err != nil {
+			return t, fmt.Errorf("nothing was removed: hash %s: %w", dir, err)
+		}
+		if hash != entry.TreeSHA256[version] {
+			return t, fmt.Errorf("nothing was removed: %s has no list of the files sideshow wrote and differs from its recorded tree hash; move your changes out, or remove it by hand", dir)
+		}
+		t.list, err = pack.RecordTree(dir)
+		if err != nil {
+			return t, fmt.Errorf("nothing was removed: %w", err)
+		}
+		t.record = true
+		return t, nil
+	}
+	return t, fmt.Errorf("nothing was removed: %s has no list of the files sideshow wrote (an older sideshow installed it, or the install was killed).\n"+
+		"Run 'sideshow install %s --from <source> --force' to record them. That writes over the files the source also has, "+
+		"so edits to those are lost, and it keeps every other file", dir, name)
 }
 
 // checkStaysInStore refuses when the pack's folder, a version in it, or the
@@ -343,6 +436,17 @@ func checkStaysInStore(name, version string) error {
 	return nil
 }
 
+// rowMatchesStore reports whether a ledger row names one version and that
+// version's folder, without which it cannot be matched to a removal.
+func rowMatchesStore(name string, row ledger.Row) bool {
+	if !uninstallComponentRE.MatchString(row.Version) || row.StorePath == "" {
+		return false
+	}
+	have, herr := pack.OnDisk(row.StorePath)
+	want, werr := pack.OnDisk(filepath.Join(pack.PacksDir(), name, row.Version))
+	return herr == nil && werr == nil && have == want
+}
+
 // checkNoRepoUses refuses while the ledger says a repo has one of the versions
 // enabled, or any version when all go: only disable, run in that repo, can take
 // the enable back. A ledger row that cannot be matched to a repo or a version
@@ -363,8 +467,8 @@ func checkNoRepoUses(name string, versions []string, all bool) error {
 		if !ok || row.Channel == "claude-mp" {
 			continue
 		}
-		if row.Version == "" {
-			return fmt.Errorf("nothing was removed: %s has a row for %s in %s with no version; correct it first", ledger.Path(), name, repo)
+		if !rowMatchesStore(name, row) {
+			return fmt.Errorf("nothing was removed: %s has a row for %s in %s whose version and store path do not agree; correct it first", ledger.Path(), name, repo)
 		}
 		if !all && !slices.Contains(versions, row.Version) {
 			continue
@@ -383,11 +487,11 @@ func (p *uninstallPlan) print() {
 	for _, a := range p.bindings.Remove {
 		fmt.Printf("  %s (synced %s)\n", a.Path, a.Kind)
 	}
-	for _, d := range p.boundDirs {
-		fmt.Printf("  %s (rendered copy)\n", d)
+	for _, t := range p.boundDirs {
+		fmt.Printf("  %s (rendered copy)\n", t.dir)
 	}
-	for _, d := range p.storeDirs {
-		fmt.Printf("  %s (store version)\n", d)
+	for _, t := range p.storeDirs {
+		fmt.Printf("  %s (store version)\n", t.dir)
 	}
 	for _, m := range p.markers {
 		fmt.Printf("  %s (mark of an unfinished install)\n", m)
@@ -398,6 +502,11 @@ func (p *uninstallPlan) print() {
 	if p.all {
 		fmt.Printf("  %s and %s, each only if empty\n", p.packDir, p.boundParent())
 		fmt.Printf("  the registry entry for %s\n", p.name)
+	} else {
+		fmt.Printf("  the registry's tree hash and the sync manifest records for %s\n", strings.Join(p.versions, ", "))
+	}
+	for _, path := range p.unlisted {
+		fmt.Printf("would leave: %s (no record that sideshow wrote it as it is)\n", path)
 	}
 	for _, k := range p.bindings.Keep {
 		fmt.Printf("would leave, and stop recording: %s (%s)\n", k.Path, k.Reason)
@@ -415,26 +524,33 @@ func (p *uninstallPlan) apply() error {
 	// Bindings go first: if a later step fails, no skill is left pointing at
 	// a store that is half gone, and a re-run finds the rest.
 	changed, err := p.bindings.Apply()
-	for _, k := range append(slices.Clone(p.bindings.Keep), changed...) {
-		fmt.Printf("kept %s (%s); sideshow no longer records it\n", k.Path, k.Reason)
+	kept := append(slices.Clone(p.bindings.Keep), changed...)
+	for _, k := range kept {
+		fmt.Printf("kept %s (%s)\n", k.Path, k.Reason)
 	}
 	if err != nil {
 		return err
 	}
-	for _, d := range append(slices.Clone(p.boundDirs), p.storeDirs...) {
-		if err := removeStoreTree(d); err != nil {
+	if len(kept) > 0 {
+		fmt.Println("sideshow no longer records the skills and commands kept above")
+	}
+	for _, t := range append(slices.Clone(p.boundDirs), p.storeDirs...) {
+		if err := p.removeStoreTree(t); err != nil {
 			return err
 		}
 	}
-	for _, m := range p.markers {
-		if err := os.Remove(m); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("remove %s: %w", m, err)
+	for _, path := range p.unlisted {
+		if _, err := os.Lstat(path); err == nil {
+			fmt.Printf("kept %s: no record that sideshow wrote it as it is\n", path)
 		}
 	}
 	for _, d := range p.keptDirs {
 		fmt.Printf("kept %s: not a version sideshow can show it installed\n", d)
 	}
 	if p.all {
+		if err := pack.CheckInStore(p.packDir); err != nil {
+			return err
+		}
 		present, err := checkCurrent(p.packDir)
 		if err != nil {
 			return err
@@ -444,13 +560,52 @@ func (p *uninstallPlan) apply() error {
 				return fmt.Errorf("remove the current link: %w", err)
 			}
 		}
-		// Only an empty folder goes.
-		for _, d := range []string{p.packDir, p.boundParent()} {
-			if err := os.Remove(d); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				fmt.Printf("kept %s: %v\n", d, err)
+	}
+	if err := p.dropRegistry(); err != nil {
+		return err
+	}
+	return p.tidy()
+}
+
+// tidy removes, last, what a stopped run needs in order to be finished: the
+// marks and the file lists. Then the folders left empty.
+func (p *uninstallPlan) tidy() error {
+	if err := pack.CheckInStore(p.packDir); err != nil {
+		return err
+	}
+	for _, v := range p.versions {
+		marker, _, err := pack.UnfinishedMarker(p.name, v)
+		if err != nil {
+			return err
+		}
+		paths := []string{marker}
+		for _, tree := range []string{filepath.Join(p.packDir, v), bindings.BoundVariantDir(p.name, v)} {
+			if _, err := os.Lstat(tree); errors.Is(err, fs.ErrNotExist) {
+				paths = append(paths, pack.ListPath(tree))
+			}
+		}
+		for _, path := range paths {
+			if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("remove %s: %w", path, err)
 			}
 		}
 	}
+	if !p.all {
+		return nil
+	}
+	// Only an empty folder goes.
+	for _, d := range []string{p.packDir, p.boundParent()} {
+		if err := pack.CheckInStore(d); err != nil {
+			return err
+		}
+		if err := os.Remove(d); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			fmt.Printf("kept %s: %v\n", d, err)
+		}
+	}
+	return nil
+}
+
+func (p *uninstallPlan) dropRegistry() error {
 	return pack.UpdateRegistry(func(reg *pack.Registry) error {
 		var kept []pack.InstalledPack
 		for _, entry := range reg.Packs {
@@ -469,20 +624,31 @@ func (p *uninstallPlan) apply() error {
 	})
 }
 
-// removeStoreTree unlocks and removes one tree sideshow wrote, checking it
-// again first.
-func removeStoreTree(dir string) error {
-	if err := pack.CheckInStore(dir); err != nil {
+// removeStoreTree marks the version, then removes what sideshow wrote in one
+// of its trees, checking the tree again first.
+func (p *uninstallPlan) removeStoreTree(t storeTree) error {
+	if err := pack.CheckInStore(t.dir); err != nil {
 		return err
 	}
-	if err := pack.CheckTreeUnprotected(dir); err != nil {
+	if err := pack.CheckTreeUnprotected(t.dir); err != nil {
 		return err
 	}
-	if err := pack.UnfreezeDirs(dir); err != nil {
-		return fmt.Errorf("unlock %s: %w", dir, err)
+	if t.record {
+		if err := pack.WriteFileList(t.dir, t.list); err != nil {
+			return err
+		}
 	}
-	if err := os.RemoveAll(dir); err != nil {
-		return fmt.Errorf("remove %s: %w", dir, err)
+	if _, err := pack.MarkRemoval(p.name, t.version); err != nil {
+		return err
+	}
+	kept, err := pack.RemoveListed(t.dir, t.list)
+	if err != nil {
+		return err
+	}
+	for _, path := range kept {
+		if !slices.Contains(p.unlisted, path) {
+			p.unlisted = append(p.unlisted, path)
+		}
 	}
 	return nil
 }

@@ -91,6 +91,11 @@ func Sync() error {
 		return err
 	}
 	defer unlock()
+	return SyncLocked()
+}
+
+// SyncLocked is Sync for a caller that holds the store lock.
+func SyncLocked() error {
 	packs, err := pack.List()
 	if err != nil {
 		return err
