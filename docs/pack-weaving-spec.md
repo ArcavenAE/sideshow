@@ -82,6 +82,13 @@ result. See
 for what that substitution changed and what the fixture does and does not
 establish.
 
+The published example and the fixture differ. The example keeps only what
+applies to a BMAD 6.10 tree: it has no `memory_injections` and no injections
+into `agent-manifest.csv` or `default-party.csv`, which 6.10 does not have,
+and its `bmad-help.csv` rows use the 6.10 columns. The fixture keeps the
+original script's shape, and the `memory_injections` snippet below comes from
+that shape.
+
 ## Operation types
 
 Five, plus a verification stage. The count is not a design target: it
@@ -94,12 +101,12 @@ until a second project needs it, per gradual elaboration.
 Append rows to a pack-owned CSV that the installer regenerates.
 
 ```yaml
-- name: agent-manifest
-  target: _bmad/_config/agent-manifest.csv
-  guard: '"platform-engineer"'
+- name: bmad-help
+  target: _bmad/_config/bmad-help.csv
+  guard: 'bmad-agent-custom-{{project}}-sam'
   rows:
     - |-
-      "platform-engineer","Sam",...
+      Custom,bmad-agent-custom-midway-sam,Design CI/CD Pipeline,...
 ```
 
 `guard` is a fixed substring. If the target already contains it, the
@@ -208,8 +215,8 @@ verification:
   on_failure: warn
   required_files: [...]
   csv_contains:
-    - target: _bmad/_config/agent-manifest.csv
-      needle: '"platform-engineer"'
+    - target: _bmad/_config/bmad-help.csv
+      needle: 'bmad-agent-custom-{{project}}-sam'
 ```
 
 **Warn is the default, and this is the most consequential default in

@@ -1,12 +1,13 @@
-# Worked example: one custom agent, its memories, and its slash command.
+# Worked example: one custom agent, its help entries, and its slash command.
 #
-# "midway" is a SYNTHETIC project. This example was derived from a real
-# 240-line bmad-post-update.sh by substituting the project name and the five
-# memory strings, then executing the result; the golden fixture at
-# internal/weave/testdata/midway/ is the output of that run. Structure,
-# operation order, row shapes, and the awk semantics are unchanged from the
-# original, so the example exercises the same engine paths the real script did.
-# See internal/weave/testdata/midway/PROVENANCE.md.
+# "midway" is a SYNTHETIC project. This example started from a real
+# bmad-post-update.sh and now keeps only what applies to a BMAD 6.10 tree.
+# BMAD 6.10 has no _bmad/_config/agent-manifest.csv,
+# _bmad/bmm/teams/default-party.csv or agents/*.customize.yaml, so the
+# injections into those files are gone, and this example no longer shows
+# memory_injections. The bmad-help rows use the 6.10 column layout. The
+# original shape is kept as the parity fixture in
+# internal/weave/testdata/midway/; see PROVENANCE.md there.
 schema_version: 0.1.0
 pack: bmad
 
@@ -20,54 +21,25 @@ custom_agents:
     slash_command_id: bmad-agent-custom-{{project}}-sam
 
 csv_injections:
-  - name: agent-manifest
-    target: _bmad/_config/agent-manifest.csv
-    guard: '"platform-engineer"'
-    rows:
-      - |-
-        "platform-engineer","Sam","Platform Engineer","⚙️","Platform Engineer & DevOps Architect","Expert in CI/CD pipelines, Kubernetes, Infrastructure as Code, GitOps, and observability platforms. Automation-focused, reliability-oriented, developer-productivity minded.","Automation-focused, reliability-oriented. Speaks in pipelines, containers, and deployment strategies. Infrastructure as code advocate. Direct and practical.","- Automation First: Automate everything repeatable - Infrastructure as Code: Version control all infrastructure - GitOps: Git as single source of truth for operations - Immutable Infrastructure: Never modify, always replace - Security by Default: Shift security left","custom","_bmad-custom/agents/sam-platform-engineer.md"
-
   - name: bmad-help
     target: _bmad/_config/bmad-help.csv
     guard: 'bmad-agent-custom-{{project}}-sam'
     rows:
+      # These rows write the project name "midway" literally, while the guard
+      # above uses {{project}}. To rename the project, change the name here too:
+      # changing only vars.project appends the rows again on each run.
       - |-
-        custom,anytime,Design CI/CD Pipeline,DP,,_bmad-custom/agents/sam-platform-engineer.md,bmad-agent-custom-midway-sam,false,platform-engineer,bmad:Automation-focused reliability-oriented:agent:platform-engineer,Sam,⚙️ Platform Engineer,Create Mode,Design CI/CD pipeline with automated testing and deployment,output_folder,pipeline design
+        Custom,bmad-agent-custom-midway-sam,Design CI/CD Pipeline,DP,Design CI/CD pipeline with automated testing and deployment,,,anytime,,,false,output_folder,pipeline design
       - |-
-        custom,anytime,Design Kubernetes,DK,,_bmad-custom/agents/sam-platform-engineer.md,bmad-agent-custom-midway-sam,false,platform-engineer,bmad:Automation-focused reliability-oriented:agent:platform-engineer,Sam,⚙️ Platform Engineer,Create Mode,Design Kubernetes cluster architecture and deployment strategy,output_folder,kubernetes design
+        Custom,bmad-agent-custom-midway-sam,Design Kubernetes,DK,Design Kubernetes cluster architecture and deployment strategy,,,anytime,,,false,output_folder,kubernetes design
       - |-
-        custom,anytime,Design IaC,DI,,_bmad-custom/agents/sam-platform-engineer.md,bmad-agent-custom-midway-sam,false,platform-engineer,bmad:Automation-focused reliability-oriented:agent:platform-engineer,Sam,⚙️ Platform Engineer,Create Mode,Create Infrastructure as Code strategy,output_folder,iac strategy
+        Custom,bmad-agent-custom-midway-sam,Design IaC,DI,Create Infrastructure as Code strategy,,,anytime,,,false,output_folder,iac strategy
       - |-
-        custom,anytime,Design Observability,DO,,_bmad-custom/agents/sam-platform-engineer.md,bmad-agent-custom-midway-sam,false,platform-engineer,bmad:Automation-focused reliability-oriented:agent:platform-engineer,Sam,⚙️ Platform Engineer,Create Mode,Design monitoring logging and tracing architecture,output_folder,observability design
+        Custom,bmad-agent-custom-midway-sam,Design Observability,DO,Design monitoring logging and tracing architecture,,,anytime,,,false,output_folder,observability design
       - |-
-        custom,anytime,Design GitOps,DG,,_bmad-custom/agents/sam-platform-engineer.md,bmad-agent-custom-midway-sam,false,platform-engineer,bmad:Automation-focused reliability-oriented:agent:platform-engineer,Sam,⚙️ Platform Engineer,Create Mode,Design GitOps workflow and automation,output_folder,gitops design
+        Custom,bmad-agent-custom-midway-sam,Design GitOps,DG,Design GitOps workflow and automation,,,anytime,,,false,output_folder,gitops design
       - |-
-        custom,anytime,Deployment Strategy,DST,,_bmad-custom/agents/sam-platform-engineer.md,bmad-agent-custom-midway-sam,false,platform-engineer,bmad:Automation-focused reliability-oriented:agent:platform-engineer,Sam,⚙️ Platform Engineer,Create Mode,Plan blue-green canary or rolling deployment,output_folder,deployment strategy
-
-  - name: default-party
-    target: _bmad/bmm/teams/default-party.csv
-    guard: '"platform-engineer"'
-    rows:
-      - |-
-        "platform-engineer","Sam","Platform Engineer","⚙️","Platform Engineer & DevOps Architect","Expert in CI/CD pipelines, Kubernetes, Infrastructure as Code, GitOps, and observability platforms. Automation-focused, reliability-oriented, developer-productivity minded.","Automation-focused, reliability-oriented. Speaks in pipelines, containers, and deployment strategies. Infrastructure as code advocate. Direct and practical.","Automation First: Automate everything repeatable. Infrastructure as Code: Version control all infrastructure. GitOps: Git as single source of truth. Immutable Infrastructure: Never modify, always replace.","custom","_bmad-custom/agents/sam-platform-engineer.md"
-
-memory_injections:
-  - targets:
-      - _bmad/_config/agents/bmm-architect.customize.yaml
-      - _bmad/_config/agents/bmm-dev.customize.yaml
-    anchor: '# Add custom menu'
-    on_missing_anchor: fail
-    memories:
-      - |-
-        Midway runs its services on a managed Kubernetes cluster behind a single ingress
-      - |-
-        Deploys go out through the release pipeline, never by hand
-      - |-
-        Platform engineering standards at _bmad-custom/memories/platform-engineer/infrastructure-standards.md
-      - |-
-        Deploy credential handling at _bmad-custom/memories/platform-engineer/credential-handling.md
-      - |-
-        Gitignored file workflows at _bmad-custom/memories/platform-engineer/gitignored-files.md
+        Custom,bmad-agent-custom-midway-sam,Deployment Strategy,DST,Plan blue-green canary or rolling deployment,,,anytime,,,false,output_folder,deployment strategy
 
 slash_commands:
   - id: bmad-agent-custom-{{project}}-sam
@@ -102,37 +74,8 @@ verification:
   on_failure: warn
   required_files:
     - _bmad-custom/agents/sam-platform-engineer.md
-    - _bmad-custom/memories/platform-engineer/infrastructure-standards.md
-    - _bmad-custom/memories/platform-engineer/credential-handling.md
-    - _bmad-custom/memories/platform-engineer/gitignored-files.md
-    - _bmad-custom/{{project}}-agent-memories.yaml
   csv_contains:
-    - target: _bmad/_config/agent-manifest.csv
-      needle: '"platform-engineer"'
+    - target: _bmad/_config/bmad-help.csv
+      needle: 'bmad-agent-custom-{{project}}-sam'
 
 apply_upstream_patches: none
-
-# DIVERGENCES from the source script, recorded rather than silently resolved.
-#
-# 1. `<project>-agent-memories.yaml` is declared the "single source of truth"
-#    for memories in the script header, its section comment, and its closing
-#    banner. The script never reads it; the verification step only checks that
-#    it exists. The memories were hardcoded in the PLATFORM_MEMORIES bash
-#    array, and the array and the file had different counts and different
-#    orders, so one memory had never reached an agent. This file reproduces the
-#    ARRAY, which is what runs. The yaml stays under
-#    verification.required_files because that is exactly what the script did.
-#
-# 2. The script contains no upstream-patch code, so apply_upstream_patches is
-#    `none` and this example does not exercise that operation. finding-029's
-#    per-project table says otherwise; finding-097 records the correction.
-#
-# 3. The awk rule /^memories: \[\]/ is unreachable. The preceding /^memories:/
-#    already matches `memories: []`. Dead rule, carried forward in neither this
-#    file nor the engine.
-#
-# 4. The script writes the generated memories block to a fixed path,
-#    /tmp/memories.yaml, and reads it back inside awk. Two projects running
-#    post-update at the same time race on that file and can cross-inject each
-#    other's memories. The engine holds the block in memory, so the hazard does
-#    not survive the port. Recorded because the shell prior art has it.
