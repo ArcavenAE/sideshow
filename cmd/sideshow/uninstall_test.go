@@ -356,7 +356,8 @@ func TestUninstallLeavesTheModeOfAHardLinkedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.mustRun(t, "uninstall", "demo", "--yes")
-	wantGone(t, dir)
+	// The link is not a file install wrote, so it stays, as its target does.
+	wantPresent(t, filepath.Join(dir, "linked.txt"))
 	info, err := os.Stat(file)
 	if err != nil {
 		t.Fatal(err)

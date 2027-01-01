@@ -862,6 +862,9 @@ func consentToPermissions(in io.Reader, out io.Writer, isTerminal bool, packPath
 // runUse activates an installed pack version and re-syncs bindings so
 // the flip is honest end-to-end (stale artifacts from the previously
 // active version are reconciled away by the sync manifest).
+// afterActivate is where a test looks between the two halves of use.
+var afterActivate = func() {}
+
 func runUse(args []string) error {
 	if len(args) < 2 {
 		return fmt.Errorf("usage: sideshow use <pack> <version>")

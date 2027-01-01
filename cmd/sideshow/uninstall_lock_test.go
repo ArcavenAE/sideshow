@@ -50,3 +50,30 @@ func TestUninstallWaitsForTheStoreLock(t *testing.T) {
 	}
 	wantGone(t, e.versionDir("demo", "1.0.0"))
 }
+
+func TestUseHoldsTheStoreLockFromActivateThroughSync(t *testing.T) {
+	e := syncedDemo(t)
+	e.installSkillPack(t, "demo", "1.1.0")
+	t.Setenv("HOME", e.home)
+	t.Setenv("SIDESHOW_HOME", e.data)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(e.home, ".claude"))
+	reached := false
+	t.Cleanup(func() { afterActivate = func() {} })
+	afterActivate = func() {
+		reached = true
+		f, err := os.OpenFile(filepath.Join(e.data, ".store.lock"), os.O_CREATE|os.O_RDONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+			t.Errorf("the store was unlocked between activate and sync")
+		}
+	}
+	if err := runUse([]string{"demo", "1.0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	if !reached {
+		t.Errorf("use did not reach the point between activate and sync")
+	}
+}
