@@ -496,3 +496,96 @@ func TestSetupRefusesALibrarySource(t *testing.T) {
 		})
 	}
 }
+
+// outside is a folder beyond the store and the repo, holding one file.
+func outside(t *testing.T, rel string) (dir, file string) {
+	t.Helper()
+	dir = filepath.Join(t.TempDir(), "elsewhere")
+	file = filepath.Join(dir, rel)
+	writeSetupFile(t, file, "keep\n", 0o644)
+	return dir, file
+}
+
+func wantOnly(t *testing.T, dir, file string) {
+	t.Helper()
+	var files []string
+	_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, p)
+		}
+		return nil
+	})
+	if len(files) != 1 || files[0] != file {
+		t.Errorf("folder outside the store changed: %v, want only %s", files, file)
+	}
+}
+
+func TestSetupWritesStoreVersionsOnlyInsideTheStore(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, false, ""))
+	dir, file := outside(t, "keep.txt")
+	if err := os.Symlink(dir, filepath.Join(e.data, "packs")); err != nil {
+		t.Fatal(err)
+	}
+	out, code := e.run(t, "setup", "--from", "vsdd-factory="+pluginSource(t, rc1))
+	wantExit(t, code, out, false)
+	wantText(t, out, "outside the store")
+	wantOnly(t, dir, file)
+}
+
+func TestSetupReplacesRenderedCopiesOnlyInsideTheStore(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	e.mustRunSetup(t, "install", "vsdd-factory", "--from", pluginSource(t, rc1), "--no-permissions")
+	dir, file := outside(t, filepath.Join("vsdd-factory", rc1, "keep.txt"))
+	if err := os.Symlink(dir, filepath.Join(e.data, "bound")); err != nil {
+		t.Fatal(err)
+	}
+	out, code := e.run(t, "setup")
+	wantExit(t, code, out, false)
+	wantText(t, out, "outside the store")
+	wantOnly(t, dir, file)
+}
+
+func TestSetupAcceptsAStoreRootThatIsALink(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	link := e.data + "-link"
+	if err := os.Symlink(e.data, link); err != nil {
+		t.Fatal(err)
+	}
+	e.data = link
+	e.mustRunSetup(t, "setup", "--from", "vsdd-factory="+pluginSource(t, rc1))
+}
+
+func TestSetupNeedsLocalSettingsToBeTheirOwnFile(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	committed := filepath.Join(e.repo, ".claude", "settings.json")
+	writeSetupFile(t, committed, "{}\n", 0o644)
+	if err := os.Symlink("settings.json", filepath.Join(e.repo, ".claude", "settings.local.json")); err != nil {
+		t.Fatal(err)
+	}
+	out, code := e.run(t, "setup", "--from", "vsdd-factory="+pluginSource(t, rc1))
+	wantExit(t, code, out, false)
+	wantText(t, out, "settings.local.json", "its own file")
+	if data, err := os.ReadFile(committed); err != nil || string(data) != "{}\n" {
+		t.Errorf("committed settings changed: %q %v", data, err)
+	}
+	if e.installed(rc1) {
+		t.Errorf("a refused setup installed the pack")
+	}
+}
+
+func TestSetupRefusesAnOversizedLock(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, "")+"#"+strings.Repeat("x", 2<<20)+"\n")
+	out, code := e.run(t, "setup")
+	wantExit(t, code, out, false)
+	wantText(t, out, "too large")
+}

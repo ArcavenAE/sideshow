@@ -136,6 +136,23 @@ func runSetup(args []string) error {
 
 func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.Ledger) (setupStep, func(), error) {
 	step := setupStep{name: name, want: want}
+	installed, _, err := pack.InstalledVersions(name)
+	if err != nil && !os.IsNotExist(err) {
+		return step, nil, fmt.Errorf("%s: read the store: %w", name, err)
+	}
+	// Before anything is written: the folders this run would fill or replace.
+	var writes []string
+	if !slices.Contains(installed, want.Version) {
+		writes = append(writes, filepath.Join(pack.PacksDir(), name, want.Version))
+	}
+	if want.ActivationRequired && led.RepoRow(opts.repoDir, name) == nil {
+		writes = append(writes, bindings.BoundVariantDir(name, want.Version))
+	}
+	for _, dir := range writes {
+		if err := pack.CheckInStore(dir); err != nil {
+			return step, nil, fmt.Errorf("%s: %w", name, err)
+		}
+	}
 
 	if want.ActivationRequired {
 		switch row := led.RepoRow(opts.repoDir, name); {
@@ -162,10 +179,6 @@ func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.
 		}
 	}
 
-	versions, _, err := pack.InstalledVersions(name)
-	if err != nil && !os.IsNotExist(err) {
-		return step, nil, fmt.Errorf("%s: read the store: %w", name, err)
-	}
 	unfinished, err := pack.InstallUnfinished(name, want.Version)
 	if err != nil {
 		return step, nil, err
@@ -180,7 +193,7 @@ func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.
 			"an earlier install of %s %s did not finish. Write over it with 'sideshow install %s --from %s --force', then run 'sideshow setup' again",
 			name, want.Version, name, source)
 	}
-	if slices.Contains(versions, want.Version) {
+	if slices.Contains(installed, want.Version) {
 		if step.enable {
 			dir := filepath.Join(pack.PacksDir(), name, want.Version)
 			if err := checkCanEnable(opts, name, want.Version, dir, dir); err != nil {

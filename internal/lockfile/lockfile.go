@@ -8,6 +8,7 @@ package lockfile
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"regexp"
@@ -45,10 +46,38 @@ var (
 	sha256RE    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
+// maxSize is far above any real lock.
+const maxSize = 1 << 20
+
+// readBounded reads a regular file of at most maxSize bytes. The type is
+// checked before the open, since opening a pipe can block.
+func readBounded(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxSize {
+		return nil, fmt.Errorf("too large: over %d bytes", maxSize)
+	}
+	return data, nil
+}
+
 // Load reads and checks the lock at path. An unknown schema or key is an
 // error, so a typo cannot silently drop a pin.
 func Load(path string) (*Lock, error) {
-	data, err := os.ReadFile(path)
+	data, err := readBounded(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("no %s at %s: the repo declares no packs", Name, path)
 	}

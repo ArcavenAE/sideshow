@@ -84,6 +84,36 @@ func settingsFile(repoDir string, scope bindings.RepoScope) string {
 	return filepath.Join(repoDir, ".claude", name)
 }
 
+// checkOwnLocalSettings refuses local settings that lead to the committed
+// settings, which would put this machine's paths in history. A link elsewhere
+// is the destination check's business.
+func checkOwnLocalSettings(repoDir string) error {
+	local := settingsFile(repoDir, bindings.ScopeLocal)
+	committed := settingsFile(repoDir, bindings.ScopeProject)
+	refused := fmt.Errorf("%s must be its own file, not a link or another name for %s", local, committed)
+	if l, err := os.Stat(local); err == nil {
+		if c, err := os.Stat(committed); err == nil && os.SameFile(l, c) {
+			return refused
+		}
+	}
+	// A link whose target does not exist yet would create the committed file.
+	next := local
+	for range 16 {
+		target, err := os.Readlink(next)
+		if err != nil {
+			return nil
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(next), target)
+		}
+		next = filepath.Clean(target)
+		if next == committed {
+			return refused
+		}
+	}
+	return nil
+}
+
 // Enable activates a pack in one repo. The pipeline: activation gate,
 // coexist-check preflight, bound-variant render, materialization,
 // compat symlink, env shim, hook-chain merge, verification, ledger
@@ -253,6 +283,11 @@ func preflight(opts Options, storeRoot, prefix string, perRepoRequired bool) (pr
 	}
 	if err := checkInside(opts.RepoDir, opts.AllowOutside, destinations...); err != nil {
 		return none, err
+	}
+	if opts.Scope == bindings.ScopeLocal {
+		if err := checkOwnLocalSettings(opts.RepoDir); err != nil {
+			return none, err
+		}
 	}
 
 	// Preflight: refuse on any ERROR; soft factory signals pass only
