@@ -76,11 +76,15 @@ func TestInstallWritesNoFileListThroughALink(t *testing.T) {
 	e := newSetupEnv(t)
 	src := skillSource(t, "demo", "1.0.0")
 	e.mustRun(t, "install", "demo", "--from", src, "--no-permissions")
+	// The list stays sound, so only the link is wrong with it.
 	moved := linkOut(t, e.fileList("1.0.0"))
-	writeSetupFile(t, moved, "{}\n", 0o644)
+	sound, err := os.ReadFile(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
 	out, code := e.run(t, "install", "demo", "--from", src, "--no-permissions", "--force")
 	wantExit(t, code, out, false)
-	if data, err := os.ReadFile(moved); err != nil || string(data) != "{}\n" {
+	if data, err := os.ReadFile(moved); err != nil || string(data) != string(sound) {
 		t.Errorf("install wrote outside the store: %q %v", data, err)
 	}
 }
