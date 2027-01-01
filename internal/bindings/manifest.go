@@ -10,6 +10,7 @@ import (
 
 	"github.com/ArcavenAE/sideshow/internal/atomicfile"
 	"github.com/ArcavenAE/sideshow/internal/pack"
+	"github.com/ArcavenAE/sideshow/internal/preserve"
 	"gopkg.in/yaml.v3"
 )
 
@@ -129,12 +130,11 @@ func saveManifestWith(entries []ManifestEntry, complete *bool, failed []FailedBi
 }
 
 // reconcile removes artifacts recorded in the previous manifest that are
-// absent from the current sync set, then persists the current set. Only
-// paths inside the binding target dirs (~/.claude/commands, ~/.claude/
-// skills) are ever removed — the manifest is the record that sideshow
-// wrote them, and the containment check is the belt to that suspender.
-// Returns the manifest entries it removed, so the caller can name what
-// stopped resolving (aae-orc-86yp6).
+// absent from the current sync set, then persists the current set. The
+// manifest is a file anyone can edit, so a recorded path is removed only when
+// checkStalePath accepts it; one it refuses is left, named and no longer
+// recorded. Returns the manifest entries it removed, so the caller can name
+// what stopped resolving (aae-orc-86yp6).
 func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 	prev, err := loadManifest()
 	if err != nil {
@@ -151,11 +151,12 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 		if _, ok := currentPaths[e.Path]; ok {
 			continue
 		}
-		if !withinBindingTargets(e.Path) {
-			continue
-		}
 		if _, statErr := os.Lstat(e.Path); statErr != nil {
 			continue // already gone
+		}
+		if err := checkStalePath(e.Path); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: %v\n", e.Path, err)
+			continue
 		}
 		if rmErr := os.RemoveAll(e.Path); rmErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: remove stale %s: %v\n", e.Path, rmErr)
@@ -170,19 +171,17 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 	return removed, nil
 }
 
-// withinBindingTargets reports whether a path is inside one of the
-// binding target directories sync writes to.
-func withinBindingTargets(path string) bool {
-	for _, dir := range []string{claudeCommandsDir(), claudeSkillsDir()} {
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			continue
-		}
-		if rel != "." && !strings.HasPrefix(rel, "..") {
-			return true
-		}
+// checkStalePath refuses a path that is not directly in the skills or commands
+// folder, or that is in protected state by name or on disk.
+func checkStalePath(path string) error {
+	parent, ok := targetFolder(path)
+	if !ok {
+		return fmt.Errorf("it is not an entry directly in %s or %s", claudeSkillsDir(), claudeCommandsDir())
 	}
-	return false
+	if err := checkPhysical(parent, path); err != nil {
+		return err
+	}
+	return preserve.Check(path)
 }
 
 // FormatRemoved renders removed manifest entries as one line per

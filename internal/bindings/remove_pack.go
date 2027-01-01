@@ -116,16 +116,24 @@ func PlanPackRemoval(name string, versions []string, all bool) (_ *PackRemoval, 
 // skills or the commands folder, which is all that sync records. Anything
 // else could lead through a link to somewhere sync never wrote.
 func checkRecordedPath(path string) error {
-	skills, commands := filepath.Clean(claudeSkillsDir()), filepath.Clean(claudeCommandsDir())
-	if filepath.IsAbs(path) && filepath.Clean(path) == path {
-		if parent := filepath.Dir(path); parent == skills || parent == commands {
-			return checkPhysical(parent, path)
-		}
+	if parent, ok := targetFolder(path); ok {
+		return checkPhysical(parent, path)
 	}
+	skills, commands := filepath.Clean(claudeSkillsDir()), filepath.Clean(claudeCommandsDir())
 	return fmt.Errorf("the sync manifest records %s, which is not an entry directly in %s or %s.\n"+
 		"If sync ran with another CLAUDE_CONFIG_DIR, run uninstall again with that value. "+
 		"'sideshow commands sync' rewrites the record for this one and leaves the files under the other folder",
 		path, skills, commands)
+}
+
+// targetFolder returns the skills or commands folder that path is directly in,
+// when path is clean and absolute.
+func targetFolder(path string) (string, bool) {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return "", false
+	}
+	parent := filepath.Dir(path)
+	return parent, parent == filepath.Clean(claudeSkillsDir()) || parent == filepath.Clean(claudeCommandsDir())
 }
 
 // checkPhysical applies the protected-state floor to where path is on disk.

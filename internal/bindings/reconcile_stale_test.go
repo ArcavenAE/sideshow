@@ -41,9 +41,9 @@ func mustLink(t *testing.T, target, path string) {
 
 // reconcileStale records path as synced before, then reconciles a sync that
 // no longer writes it.
-func reconcileStale(t *testing.T, path string, removals int) {
+func reconcileStale(t *testing.T, kind, path string, removals int) {
 	t.Helper()
-	if err := saveManifest([]ManifestEntry{{Pack: "demo", Version: "1.0.0", Kind: "skill-dir", Path: path}}); err != nil {
+	if err := saveManifest([]ManifestEntry{{Pack: "demo", Version: "1.0.0", Kind: kind, Path: path}}); err != nil {
 		t.Fatal(err)
 	}
 	removed, err := reconcile(nil)
@@ -100,7 +100,11 @@ func TestReconcileRemovesOnlyAnEntryDirectlyInATargetFolder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newStaleEnv(t)
 			recorded, survivor := build(t, e)
-			reconcileStale(t, recorded, 0)
+			kind := "skill-dir"
+			if filepath.Ext(recorded) == ".md" {
+				kind = "markdown-command"
+			}
+			reconcileStale(t, kind, recorded, 0)
 			wantKept(t, survivor)
 		})
 	}
@@ -116,7 +120,7 @@ func TestReconcileStillRemovesAStaleEntry(t *testing.T) {
 			}
 			old := filepath.Join(e.config, "skills", "old")
 			mustWrite(t, filepath.Join(old, "SKILL.md"))
-			reconcileStale(t, old, 1)
+			reconcileStale(t, "skill-dir", old, 1)
 			if _, err := os.Lstat(old); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("stale entry still there: %s (%v)", old, err)
 			}
@@ -128,7 +132,7 @@ func TestReconcileStillRemovesAStaleCommand(t *testing.T) {
 	e := newStaleEnv(t)
 	old := filepath.Join(e.config, "commands", "old.md")
 	mustWrite(t, old)
-	reconcileStale(t, old, 1)
+	reconcileStale(t, "markdown-command", old, 1)
 	if _, err := os.Lstat(old); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("stale command still there: %s (%v)", old, err)
 	}
