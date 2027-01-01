@@ -139,30 +139,34 @@ func checkUntrackedLocalSettings(repoDir string) error {
 		}
 		dir = filepath.Dir(dir)
 	}
-	if !inCheckout(dir) {
-		return nil
-	}
 	rel, err := filepath.Rel(dir, real)
 	if err != nil {
 		return fmt.Errorf("cannot tell whether git tracks %s: %w", local, err)
 	}
-	cmd := exec.Command("git", "-C", dir, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel)
+	// Where the folder is on disk decides which checkout it is in.
+	onDisk, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("cannot tell whether git tracks %s: %w", local, err)
+	}
+	if !inCheckout(onDisk) {
+		return nil
+	}
+	cmd := exec.Command("git", "-C", onDisk, "--literal-pathspecs", "ls-files", "--", rel)
 	// An inherited GIT_DIR or index would answer for another repo.
 	for _, kv := range os.Environ() {
 		if !strings.HasPrefix(kv, "GIT_") {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
-	err = cmd.Run()
-	if err == nil {
-		return fmt.Errorf("%s is tracked by git, so this machine's paths would be committed; run 'git rm --cached %s', add it to .gitignore, then run this again", local, real)
+	// git answers with an exit of 0, and lists the path when it tracks it.
+	listed, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("cannot tell whether git tracks %s (%w); make 'git -C %s ls-files' work, then run this again", local, err, onDisk)
 	}
-	// Exit 1 is git's answer that it does not track the path.
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return nil
+	if len(listed) > 0 {
+		return fmt.Errorf("%s is tracked by git, so this machine's paths would be committed; run 'git rm --cached %s', add it to .gitignore, then run this again", local, filepath.Join(onDisk, rel))
 	}
-	return fmt.Errorf("cannot tell whether git tracks %s (%w); make 'git -C %s ls-files' work, then run this again", local, err, dir)
+	return nil
 }
 
 // inCheckout reports whether dir or a folder above it holds a .git entry.
