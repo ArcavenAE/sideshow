@@ -25,18 +25,21 @@ csv_injections:
     target: _bmad/_config/bmad-help.csv
     guard: 'bmad-agent-custom-{{project}}-sam'
     rows:
+      # These rows write the project name "midway" literally, while the guard
+      # above uses {{project}}. To rename the project, change the name here too:
+      # changing only vars.project appends the rows again on each run.
       - |-
-        Custom,bmad-agent-custom-midway-sam,Design CI/CD Pipeline,DP,Design CI/CD pipeline with automated testing and deployment,Create Mode,,anytime,,,false,output_folder,pipeline design
+        Custom,bmad-agent-custom-midway-sam,Design CI/CD Pipeline,DP,Design CI/CD pipeline with automated testing and deployment,,,anytime,,,false,output_folder,pipeline design
       - |-
-        Custom,bmad-agent-custom-midway-sam,Design Kubernetes,DK,Design Kubernetes cluster architecture and deployment strategy,Create Mode,,anytime,,,false,output_folder,kubernetes design
+        Custom,bmad-agent-custom-midway-sam,Design Kubernetes,DK,Design Kubernetes cluster architecture and deployment strategy,,,anytime,,,false,output_folder,kubernetes design
       - |-
-        Custom,bmad-agent-custom-midway-sam,Design IaC,DI,Create Infrastructure as Code strategy,Create Mode,,anytime,,,false,output_folder,iac strategy
+        Custom,bmad-agent-custom-midway-sam,Design IaC,DI,Create Infrastructure as Code strategy,,,anytime,,,false,output_folder,iac strategy
       - |-
-        Custom,bmad-agent-custom-midway-sam,Design Observability,DO,Design monitoring logging and tracing architecture,Create Mode,,anytime,,,false,output_folder,observability design
+        Custom,bmad-agent-custom-midway-sam,Design Observability,DO,Design monitoring logging and tracing architecture,,,anytime,,,false,output_folder,observability design
       - |-
-        Custom,bmad-agent-custom-midway-sam,Design GitOps,DG,Design GitOps workflow and automation,Create Mode,,anytime,,,false,output_folder,gitops design
+        Custom,bmad-agent-custom-midway-sam,Design GitOps,DG,Design GitOps workflow and automation,,,anytime,,,false,output_folder,gitops design
       - |-
-        Custom,bmad-agent-custom-midway-sam,Deployment Strategy,DST,Plan blue-green canary or rolling deployment,Create Mode,,anytime,,,false,output_folder,deployment strategy
+        Custom,bmad-agent-custom-midway-sam,Deployment Strategy,DST,Plan blue-green canary or rolling deployment,,,anytime,,,false,output_folder,deployment strategy
 
 slash_commands:
   - id: bmad-agent-custom-{{project}}-sam

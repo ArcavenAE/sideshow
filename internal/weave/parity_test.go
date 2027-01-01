@@ -188,7 +188,7 @@ func TestMidwayRowsMatchTheShellSource(t *testing.T) {
 	// The script hardcodes 5 memories in its PLATFORM_MEMORIES array while the
 	// <project>-agent-memories.yaml it calls its single source of truth carries
 	// 6. The array is what runs, so the array is the parity target. See the
-	// divergence note in examples/midway/weave.yaml.
+	// divergence note in internal/weave/testdata/midway/weave.yaml.
 	mems := decl.MemoryInjections[0].Memories
 	if len(mems) != 5 {
 		t.Fatalf("want 5 memories to match the shell array, got %d", len(mems))
