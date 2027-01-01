@@ -141,9 +141,15 @@ func offerAfterLastPack() error {
 	files := []string{permissions.SettingsPath(permissions.ScopeUser, ".")}
 	project := permissions.SettingsPath(permissions.ScopeProject, ".")
 	// The folder's own settings file may not lead out of the folder.
-	if _, err := repopath.Resolve(".", project, nil); err != nil {
+	var outside *repopath.OutsideError
+	switch _, err := repopath.Resolve(".", project, nil); {
+	case errors.As(err, &outside):
+		// The error's own text offers an option that uninstall does not have.
+		fmt.Fprintf(os.Stderr, "warning: %s leads outside this folder, so it was not checked for the permission; look for Read(/%s/) there yourself\n",
+			project, strings.TrimSuffix(pack.PacksDir(), "/"))
+	case err != nil:
 		fmt.Fprintf(os.Stderr, "warning: %s not checked for the permission: %v\n", project, err)
-	} else {
+	default:
 		files = append(files, project)
 	}
 	return offerPermissionRemoval(os.Stdin, os.Stdout, stdinIsTerminal(), pack.PacksDir(), files, packInstalled)

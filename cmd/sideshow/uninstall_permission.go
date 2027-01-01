@@ -14,8 +14,9 @@ import (
 // from each settings file that has it. Only a typed yes removes it: an empty
 // answer, closed input and a stdin that is no terminal all leave it. A file
 // that cannot be read or written is reported and left, since the uninstall
-// itself is already done.
-func offerPermissionRemoval(in io.Reader, out io.Writer, isTerminal bool, packsDir string, files []string, _ func() (bool, error)) error {
+// itself is already done. The question can stay open a long time, so on a yes
+// installed is asked again, and the rule stays if a pack is there by then.
+func offerPermissionRemoval(in io.Reader, out io.Writer, isTerminal bool, packsDir string, files []string, installed func() (bool, error)) error {
 	dir := strings.TrimSuffix(packsDir, "/") + "/"
 	// The anchored form, and the one an earlier install wrote.
 	paths := []string{"/" + dir, dir}
@@ -46,6 +47,14 @@ func offerPermissionRemoval(in io.Reader, out io.Writer, isTerminal bool, packsD
 		if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" {
 			_, _ = fmt.Fprintln(out, "\nLeft in place.")
 			continue
+		}
+		switch found, err := installed(); {
+		case err != nil:
+			_, _ = fmt.Fprintf(out, "Left in place: the registry could not be read: %v\n", err)
+			return nil
+		case found:
+			_, _ = fmt.Fprintln(out, "Left in place: a pack was installed while you were deciding.")
+			return nil
 		}
 		if err := permissions.CutAllowRules(file, rules); err != nil {
 			_, _ = fmt.Fprintf(out, "warning: %s: %v\n", file, err)

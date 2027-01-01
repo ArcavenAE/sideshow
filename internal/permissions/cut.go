@@ -11,8 +11,8 @@ import (
 )
 
 // CutAllowRules removes rules from every permissions.allow list in the
-// settings file at path and leaves every other byte as it was. Parsing and
-// writing the whole file again would drop duplicate keys and round large
+// settings file at path. Each rule goes with its comma and the space beside it,
+// and every other byte stays. Parsing and writing the whole file again would drop duplicate keys and round large
 // numbers. A file with no write permission is refused.
 func CutAllowRules(path string, rules []string) error {
 	info, err := os.Stat(path)

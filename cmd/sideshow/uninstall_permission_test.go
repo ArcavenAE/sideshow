@@ -167,7 +167,7 @@ func TestUninstallKeepsASyncedSkillWhenItsVersionFolderIsGone(t *testing.T) {
 	wantText(t, out, "kept "+e.skill("demo-hello"))
 }
 
-// A yes takes the rule's own text out of the file and no other byte.
+// A yes takes out of the file the rule, with its comma and the space beside it.
 func TestOfferPermissionRemovalCutsOnlyTheRule(t *testing.T) {
 	t.Parallel()
 	const rule = `"Read(//store/packs/)"`
