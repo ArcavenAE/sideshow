@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/ArcavenAE/sideshow/internal/pack"
 	"github.com/ArcavenAE/sideshow/internal/preserve"
@@ -149,16 +150,21 @@ func partOf(left, whole map[string]string) bool {
 	return true
 }
 
+// asidePrefix starts the temporary name an entry has while it is removed.
+const asidePrefix = ".sideshow-removing-"
+
 // afterMove runs once an entry is at its temporary name. Tests set it.
 var afterMove = func(aside string) {}
 
 // removeEntry removes the skill or command at path when unchanged accepts it
 // and nothing in it is protected state. The folder that holds it is resolved
 // once and held open. The entry is moved to a temporary name in that folder,
-// checked again there, and removed from there. One that is not removed is
-// renamed back; where that fails the error is an unreturnedError. unchanged is
-// given the resolved path the entry is at. Each of noted is told the temporary
-// path before the move, and an error from one stops the removal.
+// checked again there, and removed from there. An entry already at a temporary
+// name is not moved again and noted is not told, so the record of where it is
+// stays. One that was moved and is not removed is renamed back; where that
+// fails the error is an unreturnedError. unchanged is given the resolved path
+// the entry is at. Each of noted is told the temporary path before the move,
+// and an error from one stops the removal.
 func removeEntry(path string, unchanged func(at string) bool, noted ...func(aside string) error) (bool, error) {
 	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
@@ -194,21 +200,27 @@ func removeEntry(path string, unchanged func(at string) bool, noted ...func(asid
 		return false, err
 	}
 
-	var suffix [8]byte
-	if _, err := rand.Read(suffix[:]); err != nil {
-		return false, err
-	}
-	aside := ".sideshow-removing-" + hex.EncodeToString(suffix[:])
-	for _, note := range noted {
-		if err := note(filepath.Join(filepath.Dir(path), aside)); err != nil {
-			return false, fmt.Errorf("record the removal of %s: %w", path, err)
+	aside, moved := base, !strings.HasPrefix(base, asidePrefix)
+	if moved {
+		var suffix [8]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return false, err
 		}
-	}
-	if err := root.Rename(base, aside); err != nil {
-		return false, fmt.Errorf("remove %s: %w", path, err)
+		aside = asidePrefix + hex.EncodeToString(suffix[:])
+		for _, note := range noted {
+			if err := note(filepath.Join(filepath.Dir(path), aside)); err != nil {
+				return false, fmt.Errorf("record the removal of %s: %w", path, err)
+			}
+		}
+		if err := root.Rename(base, aside); err != nil {
+			return false, fmt.Errorf("remove %s: %w", path, err)
+		}
 	}
 	// back returns the entry to its name, unless something is there by now.
 	back := func() error {
+		if !moved {
+			return nil
+		}
 		if _, err := root.Lstat(base); !errors.Is(err, fs.ErrNotExist) {
 			return &unreturnedError{fmt.Errorf("%s is in use again; the earlier entry is at %s", path, filepath.Join(parent, aside))}
 		}
@@ -245,7 +257,7 @@ func removeEntry(path string, unchanged func(at string) bool, noted ...func(asid
 			stopped.digest, _ = entryDigest(filepath.Join(parent, aside))
 		}
 		if berr := back(); berr != nil {
-			stopped.digest, stopped.err = "", &unreturnedError{fmt.Errorf("%v; %v", stopped.err, berr)}
+			stopped.err = &unreturnedError{fmt.Errorf("%v; %v", stopped.err, berr)}
 		}
 		return false, stopped
 	}

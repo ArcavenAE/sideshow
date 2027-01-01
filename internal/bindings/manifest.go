@@ -34,7 +34,8 @@ type SyncManifest struct {
 	Failed   []FailedBinding `yaml:"failed,omitempty"`
 }
 
-// FailedBinding names a binding that did not sync, and why.
+// FailedBinding names a binding that did not sync, or an entry of it whose
+// removal failed or did not finish, and why.
 type FailedBinding struct {
 	Pack    string `yaml:"pack"`
 	Version string `yaml:"version"`
@@ -103,6 +104,12 @@ func loadManifest() (*SyncManifest, error) {
 	var m SyncManifest
 	if err := yaml.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("parse sync manifest: %w", err)
+	}
+	for _, e := range m.Entries {
+		// was is joined to a folder, so it has to be one name in it.
+		if e.Was == "." || e.Was == ".." || strings.ContainsAny(e.Was, "/"+string(filepath.Separator)) {
+			return nil, fmt.Errorf("parse sync manifest: %s: was %q is not a single name", e.Path, e.Was)
+		}
 	}
 	return &m, nil
 }
@@ -199,6 +206,15 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 		}
 	}
 
+	// unwritten leaves out the records of paths this sync wrote, which current
+	// holds.
+	unwritten := func(entries []ManifestEntry) []ManifestEntry {
+		return slices.DeleteFunc(slices.Clone(entries), func(e ManifestEntry) bool {
+			_, ok := currentPaths[e.settle().Path]
+			return ok
+		})
+	}
+
 	var removed, failed []ManifestEntry
 	var failures []FailedBinding
 	for i, e := range prev.Entries {
@@ -238,7 +254,7 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 			unfinished := FailedBinding{Pack: e.Pack, Version: e.Version, Kind: e.Kind, Error: "removal did not finish"}
 			partial := false
 			return saveManifestWith(
-				slices.Concat(failed, []ManifestEntry{moved}, prev.Entries[i+1:], current),
+				slices.Concat(failed, []ManifestEntry{moved}, unwritten(prev.Entries[i+1:]), current),
 				&partial, append(slices.Clone(failures), unfinished))
 		})
 		var unreturned *unreturnedError

@@ -67,6 +67,7 @@ func PlanPackRemoval(name string, versions []string, all bool) (_ *PackRemoval, 
 	}()
 	var taken []ManifestEntry
 	for _, e := range m.Entries {
+		e = e.settle()
 		if !r.takes(e.Pack, e.Version) {
 			if e.Pack != name {
 				r.others[e.Path] = true
@@ -91,7 +92,6 @@ func PlanPackRemoval(name string, versions []string, all bool) (_ *PackRemoval, 
 	}
 	seen := map[string]bool{}
 	for _, e := range taken {
-		e = e.settle()
 		if seen[e.Path] {
 			continue
 		}
@@ -317,10 +317,14 @@ func rerecord(path string, to ManifestEntry) error {
 	if err != nil {
 		return err
 	}
+	replaced := false
 	for i := range m.Entries {
 		if m.Entries[i].Pack == to.Pack && m.Entries[i].settle().Path == path {
-			m.Entries[i] = to
+			m.Entries[i], replaced = to, true
 		}
+	}
+	if !replaced {
+		return fmt.Errorf("the sync record has no entry of %s at %s to update", to.Pack, path)
 	}
 	data, err := yaml.Marshal(m)
 	if err != nil {
