@@ -551,6 +551,13 @@ func unfinishedMarker(name, version string) string {
 	return filepath.Join(PacksDir(), name, ".installing-"+version)
 }
 
+// UnfinishedMarker returns the marker of an install that did not finish, and
+// whether it is there.
+func UnfinishedMarker(name, version string) (string, bool, error) {
+	found, err := InstallUnfinished(name, version)
+	return unfinishedMarker(name, version), found, err
+}
+
 // InstallUnfinished reports whether the last install of this version did not
 // finish. Versions installed before the marker existed report false.
 func InstallUnfinished(name, version string) (bool, error) {

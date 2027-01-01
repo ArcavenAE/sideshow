@@ -34,7 +34,9 @@ type uninstallPlan struct {
 	artifacts []bindings.ManifestEntry
 	storeDirs []string
 	boundDirs []string
-	packDir   string
+	// markers are left by installs that did not finish.
+	markers []string
+	packDir string
 }
 
 func parseUninstallArgs(args []string) (*uninstallOptions, error) {
@@ -94,6 +96,9 @@ func runUninstall(args []string) error {
 }
 
 func planUninstall(opts *uninstallOptions) (*uninstallPlan, error) {
+	if err := checkStaysInStore(opts.name, opts.version); err != nil {
+		return nil, err
+	}
 	installed, active, err := pack.InstalledVersions(opts.name)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("read the store: %w", err)
@@ -125,6 +130,13 @@ func planUninstall(opts *uninstallOptions) (*uninstallPlan, error) {
 			return nil, err
 		}
 		plan.storeDirs = append(plan.storeDirs, dir)
+		marker, found, err := pack.UnfinishedMarker(opts.name, v)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			plan.markers = append(plan.markers, marker)
+		}
 		bound := bindings.BoundVariantDir(opts.name, v)
 		if _, err := os.Lstat(bound); err == nil {
 			plan.boundDirs = append(plan.boundDirs, bound)
@@ -135,6 +147,48 @@ func planUninstall(opts *uninstallOptions) (*uninstallPlan, error) {
 		return nil, err
 	}
 	return plan, nil
+}
+
+// checkStaysInStore refuses when the pack's folder, a version in it, or the
+// registry points somewhere sideshow did not write.
+func checkStaysInStore(name, version string) error {
+	packDir := filepath.Join(pack.PacksDir(), name)
+	paths := []string{packDir}
+	entries, err := os.ReadDir(packDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("read the store: %w", err)
+	}
+	for _, e := range entries {
+		if e.Name() != "current" && (version == "" || e.Name() == version) {
+			paths = append(paths, filepath.Join(packDir, e.Name()))
+		}
+	}
+	for _, p := range paths {
+		info, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("check %s: %w", p, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("nothing was removed: %s is a link, which sideshow install does not make; remove the link yourself, then run this again", p)
+		}
+	}
+	packs, err := pack.List()
+	if err != nil {
+		return fmt.Errorf("read the registry: %w", err)
+	}
+	for _, p := range packs {
+		if p.Name != name {
+			continue
+		}
+		rel, err := filepath.Rel(packDir, p.Path)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("nothing was removed: the registry records %s at %s, outside the store folder %s; correct registry.yaml first", name, p.Path, packDir)
+		}
+	}
+	return nil
 }
 
 // checkNoRepoUses refuses while the ledger says a repo has one of the versions
@@ -172,6 +226,9 @@ func (p *uninstallPlan) print() {
 	for _, d := range p.storeDirs {
 		fmt.Printf("  %s (store version)\n", d)
 	}
+	for _, m := range p.markers {
+		fmt.Printf("  %s (mark of an unfinished install)\n", m)
+	}
 	if p.all {
 		fmt.Printf("  %s and its registry entry\n", p.packDir)
 	}
@@ -191,6 +248,11 @@ func (p *uninstallPlan) apply() error {
 	for _, d := range p.storeDirs {
 		if err := removeStoreTree(d); err != nil {
 			return err
+		}
+	}
+	for _, m := range p.markers {
+		if err := os.Remove(m); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", m, err)
 		}
 	}
 	if p.all {
