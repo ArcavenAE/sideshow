@@ -616,3 +616,39 @@ func TestSetupRefusesATruncatedPluginManifest(t *testing.T) {
 		t.Errorf("a refused setup left the version in the store")
 	}
 }
+
+func TestSetupRefusesAnotherPluginRootBeforeWriting(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	writeSetupFile(t, filepath.Join(e.repo, ".claude", "settings.local.json"), `{"env":{"CLAUDE_PLUGIN_ROOT":"/elsewhere"}}`, 0o644)
+	out, code := e.run(t, "setup", "--from", "vsdd-factory="+pluginSource(t, rc1))
+	wantExit(t, code, out, false)
+	wantText(t, out, "setup changed nothing", "CLAUDE_PLUGIN_ROOT")
+	if e.installed(rc1) {
+		t.Errorf("a refused setup left the version in the store")
+	}
+}
+
+func TestSetupRefusesTwoPacksThatAskForActivation(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, "")+"\n[packs.other]\nversion = \"1.0.0\"\nactivation_required = true\n")
+	out, code := e.run(t, "setup", "--from", "vsdd-factory="+pluginSource(t, rc1))
+	wantExit(t, code, out, false)
+	wantText(t, out, "only one pack", "other", "vsdd-factory")
+	if e.installed(rc1) {
+		t.Errorf("a refused setup left the version in the store")
+	}
+}
+
+func TestSetupNamesADanglingLockLink(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	if err := os.Symlink("nowhere", filepath.Join(e.repo, "sideshow.lock")); err != nil {
+		t.Fatal(err)
+	}
+	out, code := e.run(t, "setup")
+	wantExit(t, code, out, false)
+	wantText(t, out, "link")
+}
