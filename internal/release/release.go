@@ -45,7 +45,8 @@ const (
 	// attestation signer matches ReattestIdentityRegexp.
 	TagBlobIdentityRegexp = `^https://github\.com/ArcavenAE/sideshow-packs/\.github/workflows/build-pack\.yml@refs/tags/[a-z0-9][a-z0-9-]*-v[0-9][^/]*$`
 	// ReattestIdentityRegexp pins the re-attest workflow of sideshow-packs, run
-	// from main.
+	// from main. That repository no longer has the workflow, and no workflow
+	// there may take the file name reattest-release.yml again.
 	ReattestIdentityRegexp = `^https://github\.com/ArcavenAE/sideshow-packs/\.github/workflows/reattest-release\.yml@refs/heads/main$`
 	certOIDCIssuer         = "https://token.actions.githubusercontent.com"
 
