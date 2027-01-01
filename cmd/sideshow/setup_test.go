@@ -144,10 +144,10 @@ func (e setupEnv) installed(version string) bool {
 func wantExit(t *testing.T, code int, out string, ok bool) {
 	t.Helper()
 	if ok && code != 0 {
-		t.Fatalf("command exit = %d, want 0\n%s", code, out)
+		t.Fatalf("setup exit = %d, want 0\n%s", code, out)
 	}
 	if !ok && code == 0 {
-		t.Fatalf("command exit = 0, want a refusal\n%s", out)
+		t.Fatalf("setup exit = 0, want a refusal\n%s", out)
 	}
 }
 
