@@ -126,6 +126,13 @@ func planUninstall(opts *uninstallOptions) (*uninstallPlan, error) {
 
 	for _, v := range plan.versions {
 		dir := filepath.Join(plan.packDir, v)
+		bound := bindings.BoundVariantDir(opts.name, v)
+		// Both are checked before anything is removed.
+		for _, d := range []string{dir, bound} {
+			if err := pack.CheckInStore(d); err != nil {
+				return nil, fmt.Errorf("nothing was removed: %w", err)
+			}
+		}
 		if err := preserve.Check(dir); err != nil {
 			return nil, err
 		}
@@ -137,7 +144,6 @@ func planUninstall(opts *uninstallOptions) (*uninstallPlan, error) {
 		if found {
 			plan.markers = append(plan.markers, marker)
 		}
-		bound := bindings.BoundVariantDir(opts.name, v)
 		if _, err := os.Lstat(bound); err == nil {
 			plan.boundDirs = append(plan.boundDirs, bound)
 		}
@@ -286,6 +292,9 @@ func (p *uninstallPlan) apply() error {
 
 // removeStoreTree unfreezes and removes one tree sideshow wrote.
 func removeStoreTree(dir string) error {
+	if err := pack.CheckInStore(dir); err != nil {
+		return err
+	}
 	if err := preserve.Check(dir); err != nil {
 		return err
 	}

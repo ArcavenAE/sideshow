@@ -241,6 +241,15 @@ func TestUninstallRemovesOnlyInsideTheStore(t *testing.T) {
 			e.installSkillPack(t, "demo", "1.0.0")
 			folder := filepath.Join(e.data, name)
 			moved := filepath.Join(t.TempDir(), "elsewhere")
+			// A store moved here is read-only; unlock it so cleanup works.
+			t.Cleanup(func() {
+				_ = filepath.WalkDir(moved, func(p string, d os.DirEntry, err error) error {
+					if err == nil && d.IsDir() {
+						_ = os.Chmod(p, 0o755)
+					}
+					return nil
+				})
+			})
 			keep := filepath.Join(moved, "demo", "1.0.0")
 			if name == "packs" {
 				// The installed version itself, reached through the link.
