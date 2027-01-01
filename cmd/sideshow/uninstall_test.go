@@ -231,3 +231,33 @@ func TestUninstallRemovesTheMarkOfAnUnfinishedInstall(t *testing.T) {
 	wantText(t, out, mark)
 	wantGone(t, mark, filepath.Join(e.data, "packs", "demo"))
 }
+
+func TestUninstallRemovesOnlyInsideTheStore(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"packs", "bound"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newSetupEnv(t)
+			e.installSkillPack(t, "demo", "1.0.0")
+			folder := filepath.Join(e.data, name)
+			moved := filepath.Join(t.TempDir(), "elsewhere")
+			keep := filepath.Join(moved, "demo", "1.0.0")
+			if name == "packs" {
+				// The installed version itself, reached through the link.
+				if err := os.Rename(folder, moved); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				writeSetupFile(t, filepath.Join(keep, "keep.txt"), "keep\n", 0o644)
+				keep = filepath.Join(keep, "keep.txt")
+			}
+			if err := os.Symlink(moved, folder); err != nil {
+				t.Fatal(err)
+			}
+			out, code := e.run(t, "uninstall", "demo", "--yes")
+			wantExit(t, code, out, false)
+			wantText(t, out, "outside the store")
+			wantPresent(t, keep, e.versionDir("demo", "1.0.0"))
+		})
+	}
+}
