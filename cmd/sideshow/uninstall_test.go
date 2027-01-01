@@ -270,3 +270,117 @@ func TestUninstallRemovesOnlyInsideTheStore(t *testing.T) {
 		})
 	}
 }
+
+// addSynced puts one more entry for demo 1.0.0 at the head of the sync manifest.
+func (e setupEnv) addSynced(t *testing.T, path string) {
+	t.Helper()
+	manifest := filepath.Join(e.data, "sync-manifest.yaml")
+	data, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := "entries:\n    - pack: demo\n      version: 1.0.0\n      kind: skill-dir\n      path: " + path + "\n"
+	if !strings.Contains(string(data), "entries:\n") {
+		t.Fatalf("no entries in %s:\n%s", manifest, data)
+	}
+	writeSetupFile(t, manifest, strings.Replace(string(data), "entries:\n", entry, 1), 0o644)
+}
+
+func TestUninstallRemovesNoEntryThatIsElsewhereOnDisk(t *testing.T) {
+	t.Parallel()
+	for name, build := range map[string]func(t *testing.T, e setupEnv, dir string) (entry string){
+		"below a linked folder": func(t *testing.T, e setupEnv, dir string) string {
+			if err := os.Symlink(dir, e.skill("linked")); err != nil {
+				t.Fatal(err)
+			}
+			return e.skill("linked") + "/victim"
+		},
+		"up from a linked folder": func(t *testing.T, e setupEnv, dir string) string {
+			if err := os.Symlink(filepath.Join(dir, "sub"), e.skill("hop")); err != nil {
+				t.Fatal(err)
+			}
+			return e.skill("hop") + "/../victim"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newSetupEnv(t)
+			e.installSkillPack(t, "demo", "1.0.0")
+			e.mustRun(t, "commands", "sync")
+			dir, _ := outsideDir(t)
+			victim := filepath.Join(dir, "victim", "file")
+			writeSetupFile(t, victim, "keep\n", 0o644)
+			writeSetupFile(t, filepath.Join(dir, "sub", "file"), "keep\n", 0o644)
+			// "victim" beside a folder of the skills directory, so that the
+			// path reads the same whichever way it is resolved.
+			writeSetupFile(t, filepath.Join(e.skill("victim"), "own"), "mine\n", 0o644)
+			e.addSynced(t, build(t, e, dir))
+			out, code := e.run(t, "uninstall", "demo", "--yes")
+			wantExit(t, code, out, false)
+			wantText(t, out, "nothing was removed")
+			wantPresent(t, victim, e.skill("demo-hello"), e.versionDir("demo", "1.0.0"))
+		})
+	}
+}
+
+func TestUninstallWorksWhenTheSkillsFolderIsALink(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	moved := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(e.home, ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, filepath.Join(e.home, ".claude", "skills")); err != nil {
+		t.Fatal(err)
+	}
+	e.mustRun(t, "commands", "sync")
+	wantPresent(t, filepath.Join(moved, "demo-hello"))
+	e.mustRun(t, "uninstall", "demo", "--yes")
+	wantGone(t, filepath.Join(moved, "demo-hello"), e.versionDir("demo", "1.0.0"))
+}
+
+func TestUninstallLeavesTheModeOfAHardLinkedFile(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	_, file := outsideDir(t)
+	if err := os.Chmod(file, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	dir := e.versionDir("demo", "1.0.0")
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(file, filepath.Join(dir, "linked.txt")); err != nil {
+		t.Fatal(err)
+	}
+	e.mustRun(t, "uninstall", "demo", "--yes")
+	wantGone(t, dir)
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o444 {
+		t.Errorf("mode of the outside file = %o, want 444", mode)
+	}
+}
+
+func TestUninstallRefusesARegistryLinkedOutOfTheStore(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	e.mustRun(t, "commands", "sync")
+	registry := filepath.Join(e.data, "registry.yaml")
+	moved := filepath.Join(t.TempDir(), "registry.yaml")
+	if err := os.Rename(registry, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, registry); err != nil {
+		t.Fatal(err)
+	}
+	out, code := e.run(t, "uninstall", "demo", "--yes")
+	wantExit(t, code, out, false)
+	wantText(t, out, "outside the store")
+	wantPresent(t, e.skill("demo-hello"), e.versionDir("demo", "1.0.0"))
+}
