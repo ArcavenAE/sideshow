@@ -175,14 +175,17 @@ func TestReconcileSaysNothingAboutAPathAlreadyGone(t *testing.T) {
 }
 
 // On a file system that ignores case, a skill renamed only in case is the
-// folder this sync has just written.
+// folder this sync has just written. Where the two spellings are two folders,
+// the old one is stale like any other.
 func TestReconcileKeepsAnEntryThisSyncWroteUnderAnotherCase(t *testing.T) {
 	e := newStaleEnv(t)
 	now := filepath.Join(e.config, "skills", "Name")
 	mustWrite(t, filepath.Join(now, "SKILL.md"))
 	before := filepath.Join(e.config, "skills", "name")
-	if _, err := os.Lstat(before); err != nil {
-		t.Skip("this file system tells the two spellings apart")
+	_, err := os.Lstat(before)
+	oneFolder := err == nil
+	if !oneFolder {
+		mustWrite(t, filepath.Join(before, "SKILL.md"))
 	}
 	if err := saveManifest([]ManifestEntry{{Pack: "demo", Version: "1.0.0", Kind: "skill-dir", Path: before}}); err != nil {
 		t.Fatal(err)
@@ -191,8 +194,14 @@ func TestReconcileKeepsAnEntryThisSyncWroteUnderAnotherCase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(removed) != 0 {
-		t.Errorf("reported removals: %v", removed)
+	want := 1
+	if oneFolder {
+		want = 0
+	} else if _, err := os.Lstat(before); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("stale folder still there: %s (%v)", before, err)
+	}
+	if len(removed) != want {
+		t.Errorf("reported %d removal(s), want %d: %v", len(removed), want, removed)
 	}
 	wantKept(t, filepath.Join(now, "SKILL.md"))
 }

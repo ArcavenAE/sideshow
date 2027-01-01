@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -148,15 +149,29 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 		currentPaths[e.Path] = struct{}{}
 	}
 
+	// A recorded path can name what this sync just wrote under another
+	// spelling, as a file system that ignores case allows.
+	var written []fs.FileInfo
+	for _, e := range current {
+		if info, err := os.Lstat(e.Path); err == nil {
+			written = append(written, info)
+		}
+	}
+
 	var removed []ManifestEntry
 	for _, e := range prev.Entries {
 		if _, ok := currentPaths[e.Path]; ok {
 			continue
 		}
-		if _, statErr := os.Lstat(e.Path); errors.Is(statErr, fs.ErrNotExist) {
+		info, statErr := os.Lstat(e.Path)
+		if errors.Is(statErr, fs.ErrNotExist) {
 			continue // already gone
-		} else if statErr != nil {
+		}
+		if statErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: %v\n", e.Path, statErr)
+			continue
+		}
+		if slices.ContainsFunc(written, func(w fs.FileInfo) bool { return os.SameFile(w, info) }) {
 			continue
 		}
 		if err := checkStalePath(e.Path); err != nil {
