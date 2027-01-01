@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ArcavenAE/sideshow/internal/bindings"
 	"github.com/ArcavenAE/sideshow/internal/enable"
 	"github.com/ArcavenAE/sideshow/internal/ledger"
 	"github.com/ArcavenAE/sideshow/internal/lockfile"
@@ -140,7 +141,17 @@ func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.
 		switch row := led.RepoRow(opts.repoDir, name); {
 		case row == nil:
 			step.enable = true
-		case row.Version != want.Version:
+		case row.Version == want.Version:
+			missing, err := enable.MissingFromRepo(opts.repoDir, name, *row)
+			if err != nil {
+				return step, nil, err
+			}
+			if len(missing) > 0 {
+				return step, nil, fmt.Errorf(
+					"%s %s is recorded as enabled here, but %d recorded item(s) are missing from this repo, for example %s; run 'sideshow disable %s' here, then 'sideshow setup' again",
+					name, row.Version, len(missing), missing[0], name)
+			}
+		default:
 			return step, nil, fmt.Errorf(
 				"%s %s is enabled in this repo, but %s pins %s; run 'sideshow disable %s' here, then 'sideshow setup' again",
 				name, row.Version, lockfile.Name, want.Version, name)
@@ -151,7 +162,17 @@ func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.
 	if err != nil && !os.IsNotExist(err) {
 		return step, nil, fmt.Errorf("%s: read the store: %w", name, err)
 	}
-	if slices.Contains(versions, want.Version) {
+	unfinished, err := pack.InstallUnfinished(name, want.Version)
+	if err != nil {
+		return step, nil, err
+	}
+	if slices.Contains(versions, want.Version) && !unfinished {
+		if step.enable {
+			dir := filepath.Join(pack.PacksDir(), name, want.Version)
+			if err := checkCanEnable(name, dir, dir); err != nil {
+				return step, nil, err
+			}
+		}
 		note, err := checkInstalledPin(name, want)
 		if err != nil {
 			return step, nil, err
@@ -163,6 +184,11 @@ func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.
 	}
 
 	from := opts.from[name]
+	if from == "" && unfinished {
+		return step, nil, fmt.Errorf(
+			"an earlier install of %s %s did not finish; run 'sideshow setup --from %s=<release folder>' to complete it",
+			name, want.Version, name)
+	}
 	if from == "" {
 		return step, nil, fmt.Errorf(
 			"%s %s is not installed. Download its release, then run 'sideshow setup --from %s=<release folder>':\n"+
@@ -171,7 +197,8 @@ func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.
 	}
 
 	step.installFrom = from
-	step.install = &pack.InstallOptions{Activate: false}
+	// Force writes over a copy that did not finish; it deletes nothing.
+	step.install = &pack.InstallOptions{Activate: false, Force: unfinished}
 	var cleanup func()
 	if _, _, ok := release.Locate(from); ok {
 		verifier, err := installVerifier()
@@ -194,7 +221,21 @@ func planSetup(name string, want lockfile.Pack, opts *setupOptions, led *ledger.
 	if got := pack.DetectVersion(step.installFrom); got != want.Version {
 		return step, cleanup, fmt.Errorf("%s: %s pins %s, but %s holds %s", name, lockfile.Name, want.Version, from, got)
 	}
+	if step.enable {
+		if err := checkCanEnable(name, step.installFrom, from); err != nil {
+			return step, cleanup, err
+		}
+	}
 	return step, cleanup, nil
+}
+
+// checkCanEnable refuses, before anything is written, a pack that enable can
+// never bind. Enable's other checks need the installed copy and run later.
+func checkCanEnable(name, root, shown string) error {
+	if !bindings.IsPluginLayout(root) {
+		return fmt.Errorf("%s: %s asks for activation, but %s is not a plugin-layout pack, which enable needs", name, lockfile.Name, shown)
+	}
+	return nil
 }
 
 // checkInstalledPin compares the pin with what the registry recorded. The
@@ -229,7 +270,7 @@ func applySetup(s setupStep, opts *setupOptions) error {
 			fmt.Printf("would install %s %s\n", s.name, s.want.Version)
 		}
 		if s.enable {
-			fmt.Printf("would enable %s %s in %s\n", s.name, s.want.Version, opts.repoDir)
+			fmt.Printf("would enable %s %s in %s (enable runs its own checks only when it is done)\n", s.name, s.want.Version, opts.repoDir)
 		}
 		if s.install == nil && !s.enable {
 			fmt.Printf("%s %s: nothing to do\n", s.name, s.want.Version)

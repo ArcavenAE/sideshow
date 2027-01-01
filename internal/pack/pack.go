@@ -546,6 +546,24 @@ type InstallOptions struct {
 	Verified      bool
 }
 
+// unfinishedMarker is a dot file, so version listings never count it.
+func unfinishedMarker(name, version string) string {
+	return filepath.Join(PacksDir(), name, ".installing-"+version)
+}
+
+// InstallUnfinished reports whether the last install of this version did not
+// finish. Versions installed before the marker existed report false.
+func InstallUnfinished(name, version string) (bool, error) {
+	_, err := os.Lstat(unfinishedMarker(name, version))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check install of %s %s: %w", name, version, err)
+	}
+	return true, nil
+}
+
 // InstallFromLocal installs a pack from a local path and refuses to
 // replace an installed version. See Install.
 func InstallFromLocal(name, sourcePath string, activate bool) error {
@@ -655,6 +673,12 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 	if err := os.MkdirAll(destDir, 0o755); err != nil {
 		return fmt.Errorf("create pack dir: %w", err)
 	}
+	// Written before the copy and removed once it is verified, so a copy that
+	// fails or is killed leaves a sign that this version is not whole.
+	marker := unfinishedMarker(name, version)
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		return fmt.Errorf("mark install of %s %s: %w", name, version, err)
+	}
 
 	// Unlock-write-refreeze envelope (aae-orc-dihj). A reinstall over a
 	// frozen version would otherwise EACCES on the first overwrite; the
@@ -740,6 +764,10 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 	}
 	if !checked {
 		fmt.Printf("Exec bits not checked: no exec manifest (%s) in this pack.\n", execManifestName)
+	}
+
+	if err := os.Remove(marker); err != nil {
+		return fmt.Errorf("record the finished install of %s %s: %w", name, version, err)
 	}
 
 	activation, err := LoadActivation(destDir)

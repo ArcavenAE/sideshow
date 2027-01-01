@@ -306,3 +306,101 @@ func TestSetupRefusesALockItCannotRead(t *testing.T) {
 		})
 	}
 }
+
+// partialInstall makes one file of a source unreadable, runs setup so the copy
+// stops part way, then restores the file.
+func (e setupEnv) partialInstall(t *testing.T, src string) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads an unreadable file, so the copy cannot be made to fail")
+	}
+	blocked := filepath.Join(src, "skills", "jira", "SKILL.md")
+	if err := os.Chmod(blocked, 0); err != nil {
+		t.Fatal(err)
+	}
+	out, code := e.run(t, "setup", "--from", "vsdd-factory="+src)
+	wantExit(t, code, out, false)
+	if err := os.Chmod(blocked, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSetupDoesNotTakeAPartialInstallAsInstalled(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	src := pluginSource(t, rc1)
+	e.partialInstall(t, src)
+
+	out, code := e.run(t, "setup")
+	wantExit(t, code, out, false)
+	wantText(t, out, "did not finish", "--from vsdd-factory=")
+	if e.ledger(t) != "" {
+		t.Errorf("a partial store copy was enabled")
+	}
+
+	out, code = e.run(t, "setup", "--from", "vsdd-factory="+src)
+	wantExit(t, code, out, true)
+	skill := filepath.Join(e.data, "packs", "vsdd-factory", rc1, "skills", "jira", "SKILL.md")
+	if _, err := os.Stat(skill); err != nil {
+		t.Errorf("re-running with --from did not complete the copy: %v", err)
+	}
+}
+
+func TestSetupDoesNotTrustALedgerRowWithNothingInTheRepo(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	out, code := e.run(t, "setup", "--from", "vsdd-factory="+pluginSource(t, rc1))
+	wantExit(t, code, out, true)
+
+	// A fresh clone at the same path: the ledger row stays, the files do not.
+	if err := os.Rename(e.repo, e.repo+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(e.repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.lock(t, lockFor(rc1, true, ""))
+
+	out, code = e.run(t, "setup")
+	wantExit(t, code, out, false)
+	wantText(t, out, "missing from this repo", "sideshow disable vsdd-factory")
+	if strings.Contains(out, "already enabled") {
+		t.Errorf("setup called an empty repo enabled:\n%s", out)
+	}
+
+	e.mustRunSetup(t, "disable", "vsdd-factory")
+	e.mustRunSetup(t, "setup")
+}
+
+func (e setupEnv) mustRunSetup(t *testing.T, args ...string) {
+	t.Helper()
+	out, code := e.run(t, args...)
+	wantExit(t, code, out, true)
+}
+
+func TestSetupRefusesActivationForASourceEnableCannotBind(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	src := filepath.Join(t.TempDir(), "plain")
+	writeSetupFile(t, filepath.Join(src, "pack.yaml"), "name: vsdd-factory\nversion: "+rc1+"\n", 0o644)
+	out, code := e.run(t, "setup", "--dry-run", "--from", "vsdd-factory="+src)
+	wantExit(t, code, out, false)
+	wantText(t, out, "not a plugin-layout pack")
+	out, code = e.run(t, "setup", "--from", "vsdd-factory="+src)
+	wantExit(t, code, out, false)
+	if e.installed(rc1) {
+		t.Errorf("a pack setup cannot enable was installed anyway")
+	}
+}
+
+func TestSetupDryRunSaysEnableChecksComeLater(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.lock(t, lockFor(rc1, true, ""))
+	out, code := e.run(t, "setup", "--dry-run", "--from", "vsdd-factory="+pluginSource(t, rc1))
+	wantExit(t, code, out, true)
+	wantText(t, out, "enable runs its own checks only when it is done")
+}
