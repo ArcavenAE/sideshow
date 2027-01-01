@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -16,18 +17,29 @@ import (
 // that cannot be read or written is reported and left, since the uninstall
 // itself is already done. The question can stay open a long time, so on a yes
 // installed is asked again, and the rule stays if a pack is there by then.
+// Where each file leads is noted before the first question, and a yes changes
+// only that file: one that leads elsewhere by then is left.
 func offerPermissionRemoval(in io.Reader, out io.Writer, isTerminal bool, packsDir string, files []string, installed func() (bool, error)) error {
 	dir := strings.TrimSuffix(packsDir, "/") + "/"
 	// The anchored form, and the one an earlier install wrote.
 	paths := []string{"/" + dir, dir}
 	answers := bufio.NewReader(in)
-	for _, file := range files {
-		settings, err := permissions.LoadSettings(file)
+	targets := make([]string, len(files))
+	for i, file := range files {
+		// A file that does not resolve is read by its own name, which
+		// reports why.
+		targets[i] = file
+		if target, err := filepath.EvalSymlinks(file); err == nil {
+			targets[i] = target
+		}
+	}
+	for i, file := range files {
+		target := targets[i]
+		allow, err := permissions.AllowRules(target)
 		if err != nil {
 			_, _ = fmt.Fprintf(out, "warning: %s: %v\n", file, err)
 			continue
 		}
-		allow := settings.GetAllowList()
 		var rules []string
 		for _, p := range paths {
 			if rule := "Read(" + p + ")"; slices.Contains(allow, rule) {
@@ -56,7 +68,11 @@ func offerPermissionRemoval(in io.Reader, out io.Writer, isTerminal bool, packsD
 			_, _ = fmt.Fprintln(out, "Left in place: a pack was installed while you were deciding.")
 			return nil
 		}
-		if err := permissions.CutAllowRules(file, rules); err != nil {
+		if now, err := filepath.EvalSymlinks(file); err != nil || now != target {
+			_, _ = fmt.Fprintf(out, "Left in place: %s changed while you were deciding.\n", file)
+			continue
+		}
+		if err := permissions.CutAllowRules(target, rules); err != nil {
 			_, _ = fmt.Fprintf(out, "warning: %s: %v\n", file, err)
 			continue
 		}

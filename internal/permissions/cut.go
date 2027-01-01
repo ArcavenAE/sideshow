@@ -3,21 +3,59 @@ package permissions
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 
 	"github.com/ArcavenAE/sideshow/internal/atomicfile"
 )
 
+// AllowRules returns the rules in every permissions.allow list in the settings
+// file at path, a repeated key included, which are the lists CutAllowRules
+// visits. A missing file has none.
+func AllowRules(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read settings: %w", err)
+	}
+	// The walk stops at the end of the first value, so check the whole file.
+	var doc any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("parse settings: %w", err)
+	}
+	lists, err := allowLists(data)
+	if err != nil {
+		return nil, fmt.Errorf("parse settings: %w", err)
+	}
+	var rules []string
+	for _, list := range lists {
+		for _, e := range list {
+			var rule string
+			if json.Unmarshal(data[e.start:e.end], &rule) == nil {
+				rules = append(rules, rule)
+			}
+		}
+	}
+	return rules, nil
+}
+
 // CutAllowRules removes rules from every permissions.allow list in the
 // settings file at path. Each rule goes with its comma and the space beside it,
 // and every other byte stays. Parsing and writing the whole file again would drop duplicate keys and round large
-// numbers. A file with no write permission is refused.
+// numbers. A file with no write permission is refused, and so is anything but a
+// regular file: the caller passes the path with its links resolved.
 func CutAllowRules(path string, rules []string) error {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		return fmt.Errorf("check settings: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("it is not a regular file")
 	}
 	if info.Mode().Perm()&0o200 == 0 {
 		return fmt.Errorf("it is read-only")
@@ -36,7 +74,8 @@ func CutAllowRules(path string, rules []string) error {
 // span is one value's place in a document.
 type span struct{ start, end int }
 
-func cutRules(data []byte, rules []string) ([]byte, error) {
+// allowLists returns the places of the values in each permissions.allow list.
+func allowLists(data []byte) ([][]span, error) {
 	var lists [][]span
 	dec := json.NewDecoder(bytes.NewReader(data))
 	err := eachMember(dec, func(key string) error {
@@ -52,6 +91,11 @@ func cutRules(data []byte, rules []string) ([]byte, error) {
 			return err
 		})
 	})
+	return lists, err
+}
+
+func cutRules(data []byte, rules []string) ([]byte, error) {
+	lists, err := allowLists(data)
 	if err != nil {
 		return nil, err
 	}
