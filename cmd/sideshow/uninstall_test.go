@@ -1,0 +1,174 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// These tests drive the built binary in a scratch home, as setup_test.go does.
+
+// skillSource writes an unsigned pack whose skill binds at user scope.
+func skillSource(t *testing.T, name, version string) string {
+	t.Helper()
+	src := filepath.Join(t.TempDir(), name+"-"+version)
+	writeSetupFile(t, filepath.Join(src, "pack.yaml"), "name: "+name+"\nversion: "+version+"\n", 0o644)
+	writeSetupFile(t, filepath.Join(src, ".claude", "skills", name+"-hello", "SKILL.md"),
+		"---\nname: "+name+"-hello\n---\n\nbody\n", 0o644)
+	return src
+}
+
+func (e setupEnv) mustRun(t *testing.T, args ...string) string {
+	t.Helper()
+	out, code := e.run(t, args...)
+	if code != 0 {
+		t.Fatalf("sideshow %v exit = %d\n%s", args, code, out)
+	}
+	return out
+}
+
+func (e setupEnv) installSkillPack(t *testing.T, name, version string) {
+	t.Helper()
+	e.mustRun(t, "install", name, "--from", skillSource(t, name, version), "--no-permissions")
+}
+
+func (e setupEnv) versionDir(name, version string) string {
+	return filepath.Join(e.data, "packs", name, version)
+}
+
+func (e setupEnv) skill(name string) string {
+	return filepath.Join(e.home, ".claude", "skills", name)
+}
+
+func (e setupEnv) registry(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(e.data, "registry.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func wantPresent(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		if !exists(p) {
+			t.Errorf("removed, but should have stayed: %s", p)
+		}
+	}
+}
+
+func wantGone(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, p := range paths {
+		if exists(p) {
+			t.Errorf("still present: %s", p)
+		}
+	}
+}
+
+func TestUninstallListsAndRefusesWithoutConsent(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	e.mustRun(t, "commands", "sync")
+	out, code := e.run(t, "uninstall", "demo")
+	wantExit(t, code, out, false)
+	wantText(t, out, "would remove", e.versionDir("demo", "1.0.0"), e.skill("demo-hello"), "--yes")
+	wantPresent(t, e.versionDir("demo", "1.0.0"), e.skill("demo-hello"))
+}
+
+func TestUninstallDryRunRemovesNothing(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	e.mustRun(t, "commands", "sync")
+	out, code := e.run(t, "uninstall", "demo", "--dry-run")
+	wantExit(t, code, out, true)
+	wantText(t, out, "would remove", e.versionDir("demo", "1.0.0"))
+	wantPresent(t, e.versionDir("demo", "1.0.0"), e.skill("demo-hello"))
+}
+
+func TestUninstallRemovesOnlyWhatSideshowRecorded(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	e.installSkillPack(t, "demo", "1.1.0")
+	e.installSkillPack(t, "other", "2.0.0")
+	e.mustRun(t, "commands", "sync")
+	mine := filepath.Join(e.skill("demo-mine"), "SKILL.md")
+	writeSetupFile(t, mine, "# mine\n", 0o644)
+	settings := filepath.Join(e.home, ".claude", "settings.json")
+	writeSetupFile(t, settings, "{\"mine\": true}\n", 0o644)
+
+	e.mustRun(t, "uninstall", "demo", "--yes")
+
+	wantGone(t, e.versionDir("demo", "1.0.0"), e.versionDir("demo", "1.1.0"),
+		filepath.Join(e.data, "packs", "demo"), e.skill("demo-hello"))
+	wantPresent(t, e.versionDir("other", "2.0.0"), e.skill("other-hello"), mine)
+	if data, err := os.ReadFile(settings); err != nil || string(data) != "{\"mine\": true}\n" {
+		t.Errorf("uninstall changed user settings: %q %v", data, err)
+	}
+	reg := e.registry(t)
+	wantText(t, reg, "other")
+	if strings.Contains(reg, "demo") {
+		t.Errorf("registry still names demo:\n%s", reg)
+	}
+}
+
+func TestUninstallRefusesTheActiveVersionWhileOthersRemain(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	e.installSkillPack(t, "demo", "1.1.0")
+	e.mustRun(t, "use", "demo", "1.1.0")
+	out, code := e.run(t, "uninstall", "demo@1.1.0", "--yes")
+	wantExit(t, code, out, false)
+	wantText(t, out, "1.1.0 is the active version", "sideshow use demo")
+	wantPresent(t, e.versionDir("demo", "1.0.0"), e.versionDir("demo", "1.1.0"), e.skill("demo-hello"))
+
+	e.mustRun(t, "uninstall", "demo@1.0.0", "--yes")
+	wantGone(t, e.versionDir("demo", "1.0.0"))
+	wantPresent(t, e.versionDir("demo", "1.1.0"), e.skill("demo-hello"))
+}
+
+func TestUninstallRefusesWhileARepoHasItEnabled(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.mustRun(t, "install", "vsdd-factory", "--from", pluginSource(t, rc1), "--no-permissions")
+	e.mustRun(t, "enable", "vsdd-factory")
+
+	out, code := e.run(t, "uninstall", "vsdd-factory", "--yes")
+	wantExit(t, code, out, false)
+	wantText(t, out, "is enabled in", filepath.Base(e.repo), "sideshow deactivate vsdd-factory", "sideshow disable vsdd-factory")
+	wantPresent(t, e.versionDir("vsdd-factory", rc1))
+
+	e.mustRun(t, "disable", "vsdd-factory")
+	bound := filepath.Join(e.data, "bound", "vsdd-factory", rc1)
+	wantPresent(t, bound)
+	e.mustRun(t, "uninstall", "vsdd-factory", "--yes")
+	wantGone(t, e.versionDir("vsdd-factory", rc1), bound)
+}
+
+func TestUninstallRefusesWhatIsNotInstalled(t *testing.T) {
+	t.Parallel()
+	e := newSetupEnv(t)
+	e.installSkillPack(t, "demo", "1.0.0")
+	for _, tc := range []struct{ arg, says string }{
+		{"nosuch", "nosuch is not installed"},
+		{"demo@9.9.9", "demo@9.9.9 is not installed"},
+		{"../packs", "invalid pack name"},
+		{"demo@..", "invalid version"},
+	} {
+		out, code := e.run(t, "uninstall", tc.arg, "--yes")
+		wantExit(t, code, out, false)
+		wantText(t, out, tc.says)
+	}
+	wantPresent(t, e.versionDir("demo", "1.0.0"))
+}
