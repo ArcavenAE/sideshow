@@ -62,19 +62,15 @@ func reconcileStale(t *testing.T, kind, path string, removals int) {
 	wantRecorded(t)
 }
 
-// wantRecorded reads the record back and wants exactly these paths in it.
-func wantRecorded(t *testing.T, paths ...string) {
+// wantRecorded reads the record back and wants exactly these entries in it.
+func wantRecorded(t *testing.T, want ...ManifestEntry) {
 	t.Helper()
 	m, err := loadManifest()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []string
-	for _, e := range m.Entries {
-		got = append(got, e.Path)
-	}
-	if !slices.Equal(got, paths) {
-		t.Errorf("recorded = %q, want %q", got, paths)
+	if !slices.Equal(m.Entries, want) {
+		t.Errorf("recorded = %+v, want %+v", m.Entries, want)
 	}
 }
 
@@ -241,5 +237,5 @@ func TestReconcileKeepsAnEntryThisSyncWroteUnderAnotherCase(t *testing.T) {
 		t.Errorf("reported %d removal(s), want %d: %v", len(removed), want, removed)
 	}
 	wantKept(t, filepath.Join(now, "SKILL.md"))
-	wantRecorded(t, now)
+	wantRecorded(t, ManifestEntry{Pack: "demo", Version: "1.1.0", Kind: "skill-dir", Path: now})
 }

@@ -110,7 +110,7 @@ follow-on tickets that light the check up.
 | `receipt-markers` | receipted claude_md sections have paired begin/end markers (a lone begin silently duplicates the section on the next distribute); receipted rules files keep their managed-by first line | structural fail / warn | today |
 | `receipt-symlinks` | receipted symlink artifacts exist, are symlinks, and point at their recorded target | structural fail | today |
 | `store-exec-census` | exec-manifest census against the installed tree | structural fail | receipt-change (census is a release asset, not retained; `aae-orc-wk92`) |
-| `sync-content` | content hashes of synced bindings | unavailable | receipt-change (sync manifest records paths only) |
+| `sync-content` | content hashes of synced bindings | unavailable | not checked (doctor checks presence and version only) |
 
 ### Layer 1, plugin-class check set (mechanism-keyed seam)
 

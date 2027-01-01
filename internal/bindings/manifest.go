@@ -135,6 +135,13 @@ func saveManifestWith(entries []ManifestEntry, complete *bool, failed []FailedBi
 	return nil
 }
 
+// staleError reports stale entries a finished sync could not remove.
+type staleError struct{ n int }
+
+func (e *staleError) Error() string {
+	return fmt.Sprintf("%d stale entries could not be removed; they stay recorded and the next sync tries again", e.n)
+}
+
 // reconcile removes artifacts recorded in the previous manifest that are
 // absent from the current sync set, then persists the current set. The
 // manifest is a plain file that can be edited by hand, so a recorded path is
@@ -164,6 +171,7 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 	}
 
 	var removed, failed []ManifestEntry
+	var failures []FailedBinding
 	for _, e := range prev.Entries {
 		if _, ok := currentPaths[e.Path]; ok {
 			continue
@@ -187,8 +195,10 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: there is no record of what it held\n", e.Path)
 			continue
 		}
+		var readErr error
 		gone, err := removeEntry(e.Path, func(at string) bool {
 			digest, err := entryDigest(at)
+			readErr = err
 			return err == nil && digest == e.Digest
 		})
 		var protected *preserve.ErrProtected
@@ -197,12 +207,16 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: %v\n", e.Path, err)
 		case err != nil:
 			fmt.Fprintf(os.Stderr, "warning: remove stale %s: %v\n", e.Path, err)
-			// A removal can stop part-way; what is left is recorded as it
-			// is now.
-			if digest, derr := entryDigest(e.Path); derr == nil {
-				e.Digest = digest
+			// A removal can stop part-way; what is left of what was
+			// accepted is recorded as it is now.
+			var stopped *stoppedError
+			if errors.As(err, &stopped) && stopped.digest != "" {
+				e.Digest = stopped.digest
 			}
 			failed = append(failed, e)
+			failures = append(failures, FailedBinding{Pack: e.Pack, Version: e.Version, Kind: e.Kind, Error: err.Error()})
+		case !gone && readErr != nil:
+			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: %v\n", e.Path, readErr)
 		case !gone:
 			fmt.Fprintf(os.Stderr, "warning: left %s, which sync no longer records: it is not what sync left there\n", e.Path)
 		default:
@@ -210,11 +224,12 @@ func reconcile(current []ManifestEntry) ([]ManifestEntry, error) {
 		}
 	}
 
-	if err := saveManifest(append(slices.Clone(failed), current...)); err != nil {
+	complete := len(failures) == 0
+	if err := saveManifestWith(append(slices.Clone(failed), current...), &complete, failures); err != nil {
 		return removed, err
 	}
 	if len(failed) > 0 {
-		return removed, fmt.Errorf("%d stale entries could not be removed; they stay recorded and the next sync tries again", len(failed))
+		return removed, &staleError{len(failed)}
 	}
 	return removed, nil
 }

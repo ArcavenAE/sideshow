@@ -172,7 +172,8 @@ func SyncLocked() error {
 	all = append(all, custom...)
 
 	totalSynced, removed, err := runSync(all)
-	if err == nil {
+	var stale *staleError
+	if err == nil || errors.As(err, &stale) {
 		fmt.Printf("Synced %d artifacts across all bindings\n", totalSynced)
 	}
 	if len(removed) > 0 {

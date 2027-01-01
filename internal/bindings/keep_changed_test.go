@@ -161,7 +161,11 @@ func TestReconcileKeepsTheRecordOfAFailedRemoval(t *testing.T) {
 	if err == nil || len(removed) != 0 {
 		t.Errorf("failed removal: removed = %v, err = %v; want none and an error", removed, err)
 	}
-	wantRecorded(t, old)
+	left, err := entryDigest(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRecorded(t, ManifestEntry{Pack: "demo", Version: "1.0.0", Kind: "skill-dir", Path: old, Digest: left})
 
 	if err := os.Chmod(locked, 0o755); err != nil {
 		t.Fatal(err)
