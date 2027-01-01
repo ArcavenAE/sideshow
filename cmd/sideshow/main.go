@@ -144,7 +144,7 @@ remove and removes nothing without --yes. Disable it in every repo first.
 Nothing else may change the skills and commands folders while it runs.
 A skill or command that an interrupted process left partly removed stays; the
 next run names it once and no longer records it. When a removal returns an
-error, the rest is recorded and a later sync tries again.
+error, uninstall stops, says so and keeps the record.
 
 Flags:
   --yes, -y   Remove the listed files

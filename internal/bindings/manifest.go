@@ -103,7 +103,7 @@ func loadManifest() (*SyncManifest, error) {
 	}
 	var m SyncManifest
 	if err := yaml.Unmarshal(data, &m); err != nil {
-		return nil, fmt.Errorf("parse sync manifest: %w", err)
+		return nil, fmt.Errorf("parse sync manifest %s: %w", manifestPath(), err)
 	}
 	for _, e := range m.Entries {
 		// was is joined to a folder, so it has to be one name in it.
