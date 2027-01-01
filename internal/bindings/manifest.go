@@ -108,7 +108,7 @@ func loadManifest() (*SyncManifest, error) {
 	for _, e := range m.Entries {
 		// was is joined to a folder, so it has to be one name in it.
 		if e.Was == "." || e.Was == ".." || strings.ContainsAny(e.Was, "/"+string(filepath.Separator)) {
-			return nil, fmt.Errorf("parse sync manifest: %s: was %q is not a single name", e.Path, e.Was)
+			return nil, fmt.Errorf("parse sync manifest %s: %s: was %q is not a single name", manifestPath(), e.Path, e.Was)
 		}
 	}
 	return &m, nil

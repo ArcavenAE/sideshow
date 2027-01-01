@@ -244,7 +244,7 @@ func checkSyncManifest(ctx *Context) []Finding {
 		return []Finding{{
 			Layer: 1, ID: "sync-manifest", Status: Unavailable, Class: Structural,
 			Detail: fmt.Sprintf("sync manifest does not load: %v", ctx.ManifestErr),
-			Next:   "run 'sideshow commands sync' to regenerate it",
+			Next:   "correct the record as the error says; 'sideshow commands sync' stops until it loads",
 		}}
 	}
 	active := map[string]string{}

@@ -97,8 +97,9 @@ the store and wait for each other. The lock covers those five; run uninstall
 while nothing else is editing the skills, commands or store folders. On a
 system without the lock, they refuse.
 
-A skill or command that a stopped run left partly removed stays. The next
-`commands sync` or `uninstall` names it once and no longer records it.
+A skill or command that an interrupted process left partly removed stays. The
+next `commands sync` or `uninstall` names it once and no longer records it. When
+a removal returns an error, the rest is recorded and a later sync tries again.
 
 ## What it leaves, and how to finish by hand
 

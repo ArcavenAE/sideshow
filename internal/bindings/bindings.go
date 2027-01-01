@@ -300,15 +300,19 @@ func runSync(all []Binding) (synced int, removed []ManifestEntry, err error) {
 		failures = append(failures, FailedBinding{Pack: b.PackName(), Version: b.PackVersion(), Kind: b.Kind(), Error: e.Error()})
 	}
 
+	// A record that does not load stops the run before any write.
+	prev, err := loadManifest()
+	if err != nil {
+		return 0, nil, fmt.Errorf("nothing was synced: %w", err)
+	}
+
 	warnCollisions(all)
 
 	// Which entries still hold what was recorded, asked before any write.
 	clean := map[string]bool{}
-	if prev, err := loadManifest(); err == nil {
-		for _, e := range prev.Entries {
-			if digest, err := entryDigest(e.Path); err == nil && digest == e.Digest {
-				clean[e.Path] = true
-			}
+	for _, e := range prev.Entries {
+		if digest, err := entryDigest(e.Path); err == nil && digest == e.Digest {
+			clean[e.Path] = true
 		}
 	}
 	written = map[string]string{}
