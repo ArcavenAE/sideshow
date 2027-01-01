@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -480,6 +481,16 @@ func detectPackYamlVersion(packPath string) string {
 // updates the registry to match. The version must already be installed.
 // Bindings are NOT synced here — callers run bindings.Sync after.
 func Activate(name, version string) error {
+	unlock, err := LockStore()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return ActivateLocked(name, version)
+}
+
+// ActivateLocked is Activate for a caller that holds the store lock.
+func ActivateLocked(name, version string) error {
 	if strings.HasPrefix(version, ".") {
 		return fmt.Errorf("pack %s version %q starts with a dot: dot entries are staging leftovers, not installed versions", name, version)
 	}
@@ -561,6 +572,13 @@ type InstallOptions struct {
 // unfinishedMarker is a dot file, so version listings never count it.
 func unfinishedMarker(name, version string) string {
 	return filepath.Join(PacksDir(), name, ".installing-"+version)
+}
+
+// UnfinishedMarker returns the marker of an install that did not finish, and
+// whether it is there.
+func UnfinishedMarker(name, version string) (string, bool, error) {
+	found, err := InstallUnfinished(name, version)
+	return unfinishedMarker(name, version), found, err
 }
 
 // InstallUnfinished reports whether the last install of this version did not
@@ -676,6 +694,11 @@ func versionInstalled(destDir string) (bool, error) {
 // every exit, including failure, so a partial install fails frozen
 // rather than writable.
 func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
+	unlock, err := LockStore()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	activate := opts.Activate
 	// Expand ~ in source path
 	if strings.HasPrefix(sourcePath, "~/") {
@@ -762,6 +785,10 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 			)
 		}
 	}
+	// A list that cannot be trusted stops the install before it writes.
+	if _, _, err := ReadFileList(destDir); err != nil {
+		return err
+	}
 	// The copy writes through a link, and an install never makes one.
 	if err := refuseLinksIn(destDir); err != nil {
 		return err
@@ -799,6 +826,32 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 		}
 	}()
 
+	// The file list records each thing as it is written, and is saved on
+	// every return, so a removal can tell sideshow's files from others. What
+	// an earlier install of this version listed stays listed.
+	written := map[string]string{}
+	listSaved := false
+	saveList := func() error {
+		list, _, err := ReadFileList(destDir)
+		if err != nil {
+			return err
+		}
+		if list == nil {
+			list = map[string]string{}
+		}
+		maps.Copy(list, written)
+		listSaved = true
+		return WriteFileList(destDir, list)
+	}
+	defer func() {
+		if listSaved {
+			return
+		}
+		if serr := saveList(); serr != nil && retErr == nil {
+			retErr = serr
+		}
+	}()
+
 	// Copy content
 	count := 0
 	err = filepath.WalkDir(sourcePath, func(path string, d fs.DirEntry, err error) error {
@@ -823,6 +876,9 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 		destPath := filepath.Join(destDir, relPath)
 
 		if d.IsDir() {
+			if relPath != "." {
+				written[filepath.ToSlash(relPath)] = listedDir
+			}
 			return os.MkdirAll(destPath, 0o755)
 		}
 
@@ -848,6 +904,7 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 		if err := os.Chmod(destPath, perm); err != nil {
 			return fmt.Errorf("chmod %s: %w", destPath, err)
 		}
+		written[filepath.ToSlash(relPath)] = listedFile(data)
 		count++
 		return nil
 	})
@@ -873,6 +930,9 @@ func Install(name, sourcePath string, opts InstallOptions) (retErr error) {
 			return fmt.Errorf("freeze store %s: %w", destDir, err)
 		}
 		frozen = true
+		if err := saveList(); err != nil {
+			return err
+		}
 		if err := os.Remove(marker); err != nil {
 			return fmt.Errorf("record the finished install of %s %s: %w", name, version, err)
 		}

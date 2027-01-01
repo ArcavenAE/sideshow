@@ -86,6 +86,16 @@ func DiscoverBindings(p pack.InstalledPack) ([]Binding, error) {
 // auto-registered as a custom source so later syncs from elsewhere
 // keep its skills alive.
 func Sync() error {
+	unlock, err := pack.LockStore()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return SyncLocked()
+}
+
+// SyncLocked is Sync for a caller that holds the store lock.
+func SyncLocked() error {
 	packs, err := pack.List()
 	if err != nil {
 		return err

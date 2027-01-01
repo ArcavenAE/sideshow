@@ -42,6 +42,8 @@ Usage:
   sideshow use <pack> <version>           Activate an installed version + sync bindings
   sideshow setup [--repo <path>] [--from <pack>=<path>]... [--dry-run] [--allow-outside <path>]...
                                           Install and enable what the repo's sideshow.lock declares
+  sideshow uninstall <pack>[@<version>] [--yes] [--dry-run]
+                                          List, then remove, what install and sync wrote for a pack
   sideshow list                           List installed packs (all versions, active marked)
   sideshow commands sync                  Sync commands + skills bindings (pack content
                                           and registered _<pack>-custom/skills/ sources)
@@ -128,6 +130,15 @@ Flags:
   --dry-run              Run the checks and say what would change. Writing the
                          store and the repo can still fail on the real run.
   --allow-outside <path> Allow a write outside the repo at this path (repeatable)
+`,
+	"uninstall": `Usage: sideshow uninstall <pack>[@<version>] [--yes] [--dry-run]
+
+Remove a pack, or one version, from this machine. It lists what it would
+remove and removes nothing without --yes. Disable it in every repo first.
+
+Flags:
+  --yes, -y   Remove the listed files
+  --dry-run   List and exit
 `,
 	"disable": `Usage: sideshow disable <pack> [--repo <path>] [--override-stale-lock] [--allow-outside <path>]...
 
@@ -228,6 +239,8 @@ func main() {
 		err = runDeactivate(os.Args[2:])
 	case "setup":
 		err = runSetup(os.Args[2:])
+	case "uninstall":
+		err = runUninstall(os.Args[2:])
 	case "enable":
 		err = runEnable(os.Args[2:])
 	case "disable":
@@ -846,6 +859,9 @@ func consentToPermissions(in io.Reader, out io.Writer, isTerminal bool, packPath
 	return true
 }
 
+// afterActivate is where a test looks between the two halves of use.
+var afterActivate = func() {}
+
 // runUse activates an installed pack version and re-syncs bindings so
 // the flip is honest end-to-end (stale artifacts from the previously
 // active version are reconciled away by the sync manifest).
@@ -855,10 +871,17 @@ func runUse(args []string) error {
 	}
 	name, version := args[0], args[1]
 
-	if err := pack.Activate(name, version); err != nil {
+	// One lock over both halves, so nothing changes the store between them.
+	unlock, err := pack.LockStore()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := pack.ActivateLocked(name, version); err != nil {
 		return err
 	}
 	fmt.Printf("Activated %s %s\n", name, version)
+	afterActivate()
 
 	// A plugin-class pack syncs no user-scope bindings, so the sync
 	// summary below reads as a no-op. What use did change is the version
@@ -868,7 +891,7 @@ func runUse(args []string) error {
 		fmt.Printf("  No user-scope bindings are created for %s. 'sideshow enable %s' with no @version now binds %s; repos already enabled keep the version they were enabled with.\n", name, name, version)
 	}
 
-	return bindings.Sync()
+	return bindings.SyncLocked()
 }
 
 func runList() error {

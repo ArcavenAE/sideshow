@@ -113,6 +113,9 @@ func installLibrary(name, source string, opts InstallOptions) error {
 	if err := CheckInStore(dest); err != nil {
 		return err
 	}
+	if err := CheckListPath(dest); err != nil {
+		return err
+	}
 	// A version in the store with no recorded hash is what an install that
 	// failed after its rename leaves. It can be finished from the same source.
 	finishing := false
@@ -185,6 +188,13 @@ func installLibrary(name, source string, opts InstallOptions) error {
 	}
 	if err := freeze(dest); err != nil {
 		return unfinished(fmt.Errorf("freeze %s: %w", dest, err))
+	}
+	list, err := RecordTree(dest)
+	if err == nil {
+		err = WriteFileList(dest, list)
+	}
+	if err != nil {
+		return unfinished(err)
 	}
 	activated, err := recordLibrary(name, version, hash, opts)
 	if err != nil {
